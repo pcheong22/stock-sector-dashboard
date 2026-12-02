@@ -26,12 +26,12 @@
     "XLV": 177.24000549316406,
     "XLY": 112.45999908447266
   },
-  "last_processed_date": "2026-12-01",
+  "last_processed_date": "2026-12-02",
   "last_signal_date": "2026-11-19",
-  "long_short_equity": 1.0005634754986739,
+  "long_short_equity": 0.9574602212766563,
   "pending_signal": null,
-  "spy_equity": 1.318417543370543,
-  "top5_equity": 1.443842395280107,
-  "trading_days_since_signal": 7,
+  "spy_equity": 1.4121656256500665,
+  "top5_equity": 1.5048738772395216,
+  "trading_days_since_signal": 8,
   "version": 1
 }
