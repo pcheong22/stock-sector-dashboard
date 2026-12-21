@@ -1,54 +1,37 @@
 {
   "active_bottom": [
-    "Real Estate",
-    "Consumer Discretionary",
+    "Industrials",
     "Communication Services",
+    "Consumer Discretionary",
     "Technology",
     "Financials"
   ],
   "active_top": [
     "Consumer Staples",
     "Energy",
-    "Materials",
+    "Real Estate",
     "Health Care",
     "Utilities"
   ],
   "last_prices": {
-    "SPY": 721.1400146484375,
-    "XLB": 51.720001220703125,
-    "XLC": 109.91000366210938,
-    "XLE": 62.4900016784668,
-    "XLF": 56.25,
-    "XLK": 157.22999572753906,
-    "XLP": 92.44999694824219,
-    "XLRE": 44.189998626708984,
-    "XLU": 44.15999984741211,
-    "XLV": 185.33999633789062,
-    "XLY": 117.33000183105469
+    "SPY": 731.47998046875,
+    "XLC": 115.2300033569336,
+    "XLE": 60.54999923706055,
+    "XLF": 54.95000076293945,
+    "XLI": 166.75,
+    "XLK": 168.58999633789062,
+    "XLP": 87.26000213623047,
+    "XLRE": 43.939998626708984,
+    "XLU": 42.84000015258789,
+    "XLV": 178.05999755859375,
+    "XLY": 117.54000091552734
   },
-  "last_processed_date": "2026-12-18",
+  "last_processed_date": "2026-12-21",
   "last_signal_date": "2026-12-18",
-  "long_short_equity": 0.6726993532529553,
-  "pending_signal": {
-    "bottom": [
-      "Industrials",
-      "Communication Services",
-      "Consumer Discretionary",
-      "Technology",
-      "Financials"
-    ],
-    "model_version": "momentum_v1",
-    "signal_date": "2026-12-18",
-    "top": [
-      "Consumer Staples",
-      "Energy",
-      "Real Estate",
-      "Health Care",
-      "Utilities"
-    ]
-  },
-  "spy_equity": 1.4420376066917502,
-  "top5_equity": 1.207277822263615,
-  "trading_days_since_signal": 0,
+  "long_short_equity": 0.631342036365753,
+  "pending_signal": null,
+  "spy_equity": 1.462714062389562,
+  "top5_equity": 1.1558954388989864,
+  "trading_days_since_signal": 1,
   "version": 1
 }
