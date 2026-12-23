@@ -29,10 +29,10 @@
   },
   "last_processed_date": "2026-12-23",
   "last_signal_date": "2026-12-18",
-  "long_short_equity": 0.9588875836702309,
+  "long_short_equity": 0.9588876141398833,
   "pending_signal": null,
-  "spy_equity": 0.9595659145974211,
-  "top5_equity": 0.9980184912718801,
-  "trading_days_since_signal": 2,
+  "spy_equity": 0.9595659145974209,
+  "top5_equity": 0.9980185369626021,
+  "trading_days_since_signal": 3,
   "version": 2
 }
