@@ -119,10 +119,31 @@ def run(overwrite: bool = False, as_of: str | None = None, backfill_missing: boo
     latest_label = latest.strftime("%Y-%m-%d")
     checkpoint = paper_trading.checkpoint_date(storage.DATA_DIR)
     migrate = paper_trading.needs_migration(storage.DATA_DIR) and checkpoint and checkpoint <= latest_label
-    if rebuild_paper_ledger or migrate:
+    # Trading dates the store knows about. The price source sometimes stops
+    # serving a past day; the ledger still has to count it.
+    known = storage.stored_dates()
+    dropped = [d for d in known if calendar and calendar[0] <= d <= latest and d not in set(calendar)]
+    if dropped:
+        _annotate("warning", "The price source returned no bar for stored date(s) "
+                             f"{[str(d.date()) for d in dropped]}. Scores near them are computed without "
+                             "that bar, and the paper ledger folds each into the next day's row until "
+                             "the prices come back.")
+    recovered = []
+    if checkpoint and checkpoint <= latest_label and not as_of:
+        recovered = paper_trading.unrecorded_dates(prices, storage.DATA_DIR)
+    if rebuild_paper_ledger or migrate or recovered:
         if migrate and not rebuild_paper_ledger:
             _annotate("notice", "Paper ledger used the old accounting; rebuilding it from the recorded signals.")
-        paper_trading.rebuild(prices, storage.DATA_DIR)
+        elif recovered and not rebuild_paper_ledger:
+            _annotate("notice", f"Prices are now available for {recovered}; rebuilding the paper ledger "
+                                "so each has its own row.")
+        try:
+            paper_trading.rebuild(prices, storage.DATA_DIR, known_dates=known)
+        except ValueError as exc:
+            # rebuild() validates before it writes, so the ledger is untouched.
+            if rebuild_paper_ledger or migrate:
+                raise
+            _annotate("warning", f"Could not rebuild the paper ledger for {recovered}: {exc}")
     # Walk the ledger through every trading date it has not seen, in order --
     # independent of what was stored above, so it can never skip a day.
     if checkpoint is None:
@@ -133,7 +154,7 @@ def run(overwrite: bool = False, as_of: str | None = None, backfill_missing: boo
         scored = scored_by_day.get(day)
         if scored is None:
             scored = _score(prices, day, model)
-        paper_trading.update(scored, prices, storage.DATA_DIR, backfilled=day < latest)
+        paper_trading.update(scored, prices, storage.DATA_DIR, backfilled=day < latest, known_dates=known)
     state = paper_trading.load_state(storage.DATA_DIR)
     log.info(
         "Paper tracker: %s; Top 5 %.4f, long-short %.4f, %s %.4f.",

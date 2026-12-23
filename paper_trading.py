@@ -235,11 +235,19 @@ def _closes_on(table: pd.DataFrame | None, date: str | None) -> dict[str, float]
     return {ticker: float(value) for ticker, value in row.items()}
 
 
-def _trading_days_between(table: pd.DataFrame | None, previous: str, current: str) -> int:
-    """Benchmark trading days in (previous, current]; 1 when it cannot be known."""
+def _trading_days_between(table: pd.DataFrame | None, previous: str, current: str,
+                          known_dates: Iterable = ()) -> int:
+    """Trading days in (previous, current]; 1 when it cannot be known.
+
+    The calendar is the benchmark's bars plus `known_dates` -- trading dates the
+    dashboard has stored. The price source occasionally stops serving a past
+    day; that day still happened and must count toward the signal cadence.
+    """
     if table is None or MARKET_BENCHMARK not in table.columns:
         return 1
     calendar = table.index[table[MARKET_BENCHMARK].notna()]
+    extra = pd.DatetimeIndex([pd.Timestamp(d).normalize() for d in known_dates])
+    calendar = calendar.union(extra)
     if pd.Timestamp(previous) not in calendar:
         return 1
     elapsed = int(((calendar > pd.Timestamp(previous)) & (calendar <= pd.Timestamp(current))).sum())
@@ -291,7 +299,7 @@ def _ledger_row(state: dict, run_date: str, returns: tuple[float, float, float],
 
 
 def _advance(state: dict, run_date: str, table: pd.DataFrame | None, new_signal,
-             can_execute: bool = True, backfilled: bool = False) -> dict:
+             can_execute: bool = True, backfilled: bool = False, known_dates: Iterable = ()) -> dict:
     """Move `state` forward to `run_date` in place and describe what happened.
 
     `new_signal(due)` returns the signal to open on this date, or None. The
@@ -304,8 +312,10 @@ def _advance(state: dict, run_date: str, table: pd.DataFrame | None, new_signal,
     order = None
     executed_signal = None
 
+    elapsed = 1
     if previous is not None:
-        state["trading_days_since_signal"] += _trading_days_between(table, previous, run_date)
+        elapsed = _trading_days_between(table, previous, run_date, known_dates)
+        state["trading_days_since_signal"] += elapsed
 
     if state["active_top"]:
         if not closes:
@@ -325,6 +335,8 @@ def _advance(state: dict, run_date: str, table: pd.DataFrame | None, new_signal,
         state["long_short_equity"] *= 1 + long_short_daily
         state["spy_equity"] *= 1 + spy_daily
         events.append("Marked to market")
+    if elapsed > 1:
+        events.append(f"Covers {elapsed} trading days")
 
     pending = state["pending_signal"]
     if pending and run_date > pending["signal_date"]:
@@ -400,8 +412,13 @@ def update(
     data_dir: Path,
     initialize_only: bool = False,
     backfilled: bool = False,
+    known_dates: Iterable = (),
 ) -> dict:
-    """Advance the paper ledger by one newly stored dashboard date."""
+    """Advance the paper ledger by one newly stored dashboard date.
+
+    `known_dates` are trading dates known from elsewhere (the dashboard store);
+    see `_trading_days_between`.
+    """
     if scored.empty:
         raise ValueError("Cannot update paper trading with an empty scored frame.")
     run_dates = pd.to_datetime(scored["Date"], format="mixed").dt.normalize().unique()
@@ -419,7 +436,7 @@ def update(
             "Paper ledger checkpoint is version %s; rebuilding it from the recorded signals.",
             state["version"],
         )
-        state = rebuild(price_history, data_dir)
+        state = rebuild(price_history, data_dir, known_dates=known_dates)
     state["version"] = STATE_VERSION
 
     if state["last_processed_date"]:
@@ -434,6 +451,7 @@ def update(
         new_signal=lambda due: _signal(run_date, scored) if due else None,
         can_execute=not initialize_only,
         backfilled=backfilled,
+        known_dates=known_dates,
     )
 
     if result["order"]:
@@ -446,7 +464,25 @@ def update(
     return state
 
 
-def rebuild(price_history: pd.DataFrame, data_dir: Path, through: str | None = None) -> dict:
+def unrecorded_dates(price_history: pd.DataFrame, data_dir: Path) -> list[str]:
+    """Trading dates inside the ledger's span that have prices but no ledger row.
+
+    Non-empty when the price source has started serving a day it previously
+    left out; a rebuild then gives that day its own row.
+    """
+    paths = _paths(Path(data_dir))
+    if not paths["ledger"].exists():
+        return []
+    recorded = set(_read_csv(paths["ledger"], LEDGER_COLUMNS)["Date"])
+    table = _close_table(price_history)
+    if not recorded or table is None or MARKET_BENCHMARK not in table.columns:
+        return []
+    calendar = [_date_string(d) for d in table.index[table[MARKET_BENCHMARK].notna()]]
+    return [d for d in calendar if min(recorded) < d < max(recorded) and d not in recorded]
+
+
+def rebuild(price_history: pd.DataFrame, data_dir: Path, through: str | None = None,
+            known_dates: Iterable = ()) -> dict:
     """Replay the recorded signals against `price_history` and rewrite the ledger.
 
     The signals file is the fixed input: which sectors were chosen on which
@@ -498,7 +534,8 @@ def rebuild(price_history: pd.DataFrame, data_dir: Path, through: str | None = N
     state = _default_state()
     ledger_rows, order_rows, executed = [], [], {}
     for run_date in dates:
-        result = _advance(state, run_date, table, new_signal=lambda due, d=run_date: recorded.get(d))
+        result = _advance(state, run_date, table, new_signal=lambda due, d=run_date: recorded.get(d),
+                          known_dates=known_dates)
         ledger_rows.append(result["ledger"])
         if result["order"]:
             order_rows.append(result["order"])

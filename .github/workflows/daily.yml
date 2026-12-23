@@ -6,8 +6,8 @@ on:
     - cron: "30 21 * * 1-5"
     # Catch-up run two hours later. It does nothing when the primary run already
     # stored the day; otherwise it fills the gap. Both runs are kept before
-    # 8pm New York: after that, Yahoo returns the day's bar without a close
-    # until the next session (seen on every late run since Sept 2026).
+    # 8pm New York: later that evening Yahoo has returned the day's bar without
+    # a close (seen on the late runs in Sept 2026 and on 2026-12-22).
     - cron: "30 23 * * 1-5"
   workflow_dispatch:
     inputs:

@@ -1,6 +1,7 @@
 """Offline tests for the fetch checks, as-of features and the daily runner."""
 from datetime import datetime
 from pathlib import Path
+import json
 import tempfile
 import unittest
 from unittest import mock
@@ -131,6 +132,66 @@ class DailyRunTests(unittest.TestCase):
         self.run_through(self.days[-1])
 
         pd.testing.assert_frame_equal(pd.read_csv(ledger_path)[equity], expected, rtol=1e-12, atol=1e-12)
+
+    def test_a_stored_day_the_price_source_stops_serving_still_counts(self):
+        for day in self.days[-6:-2]:
+            self.run_through(day)
+        state_path = self.data_dir / paper_trading.STATE_FILE
+        counted_before = json.loads(state_path.read_text())["trading_days_since_signal"]
+
+        # The source now leaves out the last stored day entirely, for every symbol.
+        hole = self.days[-3]
+        full, self.prices = self.prices, self.prices[self.prices["Date"] != hole]
+        self.run_through(self.days[-2])
+        self.run_through(self.days[-1])
+
+        ledger = pd.read_csv(self.data_dir / paper_trading.LEDGER_FILE)
+        self.assertEqual(ledger["Date"].tolist(), [d.strftime("%Y-%m-%d") for d in self.days[-6:]])
+        self.assertEqual(json.loads(state_path.read_text())["trading_days_since_signal"], counted_before + 2)
+        with_hole = ledger.set_index("Date")
+        self.assertIn(hole, storage.stored_dates())
+
+        # When the source serves the day again, the ledger heals itself and
+        # matches a run that never saw the gap.
+        self.prices = full
+        self.run_through(self.days[-1])
+        healed = pd.read_csv(self.data_dir / paper_trading.LEDGER_FILE).set_index("Date")
+        equity = ["Top5Equity", "LongShortEquity", "SPYEquity"]
+        last = self.days[-1].strftime("%Y-%m-%d")
+        for column in equity:
+            self.assertAlmostEqual(with_hole.loc[last, column], healed.loc[last, column], places=12)
+        self.assertEqual(json.loads(state_path.read_text())["trading_days_since_signal"], counted_before + 2)
+
+    def test_a_day_missing_from_prices_before_the_ledger_saw_it_is_folded_into_the_next_row(self):
+        for day in self.days[-5:-2]:
+            self.run_through(day)
+        counted_before = json.loads(
+            (self.data_dir / paper_trading.STATE_FILE).read_text())["trading_days_since_signal"]
+        hole = self.days[-2]
+        full = self.prices
+        # The store has the day (scored live), but the ledger never processed it
+        # and the source has since stopped serving it.
+        self.run_through(hole)
+        paper_trading.rebuild(full, self.data_dir, through=self.days[-3].strftime("%Y-%m-%d"))
+        self.prices = full[full["Date"] != hole]
+        self.run_through(self.days[-1])
+
+        ledger = pd.read_csv(self.data_dir / paper_trading.LEDGER_FILE)
+        self.assertNotIn(hole.strftime("%Y-%m-%d"), ledger["Date"].tolist())
+        self.assertIn("Covers 2 trading days", ledger["Event"].iloc[-1])
+        state = json.loads((self.data_dir / paper_trading.STATE_FILE).read_text())
+        self.assertEqual(state["trading_days_since_signal"], counted_before + 2)
+
+        self.prices = full
+        self.run_through(self.days[-1])
+        healed = pd.read_csv(self.data_dir / paper_trading.LEDGER_FILE)
+        self.assertEqual(healed["Date"].tolist(), [d.strftime("%Y-%m-%d") for d in self.days[-5:]])
+        self.assertFalse(healed["Event"].str.contains("Covers").any())
+        # One two-day step and two one-day steps agree exactly for a single
+        # holding; the equal-weight baskets differ only by daily reweighting.
+        self.assertAlmostEqual(healed["SPYEquity"].iloc[-1], ledger["SPYEquity"].iloc[-1], places=12)
+        for column in ["Top5Equity", "LongShortEquity"]:
+            self.assertAlmostEqual(healed[column].iloc[-1], ledger[column].iloc[-1], places=3)
 
     def test_rebuild_refuses_to_drop_days_the_prices_do_not_cover_yet(self):
         for day in self.days[-3:]:

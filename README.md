@@ -49,10 +49,16 @@ The workflow runs twice per trading day and is safe to run any number of times:
 - **23:30 UTC, Mon–Fri** — a catch-up run. It does nothing if the day is
   already stored.
 
-Both are deliberately before 8pm New York. Later in the evening Yahoo returns
-the day's bar with no closing price (every run that GitHub delayed past that
-point in September 2026 hit this). Such a run now simply finds nothing new and
-the next run fills the day in.
+Both are deliberately before 8pm New York. Yahoo has been seen returning a
+day's bar with no closing price later that evening (the runs GitHub delayed
+past that point in September 2026 hit this). Such a run now simply finds
+nothing new and a later run fills the day in.
+
+Yahoo can also stop serving a past day altogether (see 2026-12-22 under
+*Known data caveats*). The run warns about it, the paper ledger still counts
+the day toward its 10-day cadence and folds the move into the next day's row,
+and when the prices come back the ledger rebuilds itself so the day gets its
+own row.
 
 Each run:
 
@@ -166,6 +172,11 @@ There is no broker API, order routing, or live-capital capability.
   Once filled with `backfill_missing` they carry the backfill note described
   above. While they were missing, the "every 10 trading days" signal cadence
   counted stored days, so the 09-16 → 10-08 cycle really spanned 16.
+- **2026-12-22.** The day was scored live, but from that night Yahoo stopped
+  returning its prices. Until they come back, the paper ledger has no row for
+  it (the 12-23 row covers both days and says so) and scores from 12-23
+  onward are computed without that bar, so their "1-day" and longer return
+  windows are one trading day longer than labelled across it.
 - **Stored `Price` is the adjusted close as of the day it was stored.** A
   later dividend or split restates earlier adjusted prices, so comparing
   stored prices across such an event (as `decision_journal.batch_review`
