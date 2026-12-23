@@ -1,0 +1,726 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Stock &amp; Sector Rankings</title>
+<style>
+:root{
+  color-scheme:dark;
+  --bg:#0f1117;--surface:#1a1d27;--border:#2d3147;--text:#e0e0e0;--muted:#9a9eb0;--accent:#4f8ef7;
+  --green:#2ecc71;--red:#e74c3c;
+  /* chart roles (dark steps, validated against --surface) */
+  --series-1:#338ced;--series-2:#e76624;--series-3:#00a888;
+  --context:#565c75;--grid:#2d3147;--axis:#474b61;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;padding:24px}
+h1{font-size:1.4rem;margin-bottom:16px;color:var(--accent)}
+h2{font-size:1rem;margin-bottom:8px}
+a{color:var(--accent)}
+.controls{display:flex;gap:12px;align-items:center;margin-bottom:20px;flex-wrap:wrap}
+.controls label,.ctl-label{color:var(--muted);font-size:.9rem}
+select{background:var(--surface);color:var(--text);border:1px solid var(--border);padding:6px 10px;border-radius:6px;font-size:.9rem;cursor:pointer}
+.tabs{display:flex;gap:4px;margin-bottom:16px;border-bottom:1px solid var(--border);flex-wrap:wrap}
+.tab{padding:8px 16px;cursor:pointer;border-radius:6px 6px 0 0;font-size:.9rem;color:var(--muted);border:1px solid transparent;border-bottom:none;background:none;font-family:inherit}
+.tab.active{color:var(--text);background:var(--surface);border-color:var(--border)}
+.panel{display:none}.panel.active{display:block}
+.panel.loading{opacity:.45;transition:opacity .15s}
+.table-wrap{overflow-x:auto}
+.table-wrap.tall{max-height:520px;overflow-y:auto}
+table{width:100%;border-collapse:collapse;font-size:.85rem;font-variant-numeric:tabular-nums}
+th{background:var(--surface);padding:8px 10px;text-align:left;border-bottom:2px solid var(--border);color:var(--muted);font-weight:600;white-space:nowrap;cursor:pointer;user-select:none;position:sticky;top:0}
+th:hover{color:var(--text)}
+td{padding:7px 10px;border-bottom:1px solid var(--border);white-space:nowrap}
+tr:hover td{background:var(--surface)}
+tr.pick{cursor:pointer}
+tr.picked td:first-child{box-shadow:inset 3px 0 0 var(--series-1)}
+.up{color:var(--green)}.down{color:var(--red)}
+.rank{color:var(--muted)}
+.bar-wrap{margin-top:20px}
+.bar-row{display:flex;align-items:center;gap:8px;margin-bottom:6px;font-size:.82rem}
+.bar-label{width:180px;text-align:right;color:var(--muted);flex-shrink:0}
+.bar-track{flex:1;height:18px}
+.bar-fill{height:100%;background:var(--series-1);border-radius:0 4px 4px 0;transition:width .4s;display:flex;align-items:center;padding-left:6px;font-size:.78rem;color:#fff;white-space:nowrap}
+.caption{color:var(--muted);font-size:.8rem;margin-bottom:10px}
+.banner{background:#332b16;border:1px solid #6e5b20;color:#f2d77a;padding:10px 12px;border-radius:7px;margin-bottom:14px;font-size:.85rem;display:none}
+.banner.show{display:block}
+.form-grid{display:grid;gap:14px;max-width:600px;margin-top:12px}
+.form-group{display:flex;flex-direction:column;gap:4px}
+label.field{font-size:.85rem;color:var(--muted)}
+input[type=password],input[type=date],textarea,select.field{background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:.9rem;width:100%;font-family:inherit}
+textarea{resize:vertical;min-height:72px}
+.radio-group{display:flex;gap:16px}
+.radio-group label{display:flex;align-items:center;gap:6px;font-size:.9rem;cursor:pointer;color:var(--text)}
+.btn{background:var(--accent);color:#fff;border:none;padding:8px 20px;border-radius:6px;cursor:pointer;font-size:.9rem}
+.btn:hover{opacity:.85}
+.btn.muted{background:var(--border)}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:6px;overflow:hidden}
+.seg button{background:none;border:none;color:var(--muted);padding:6px 12px;font-size:.85rem;cursor:pointer;font-family:inherit}
+.seg button+button{border-left:1px solid var(--border)}
+.seg button[aria-pressed=true]{background:var(--surface);color:var(--text)}
+.msg{font-size:.85rem;margin-top:8px;padding:8px 12px;border-radius:6px;display:none}
+.msg.ok{background:#1a3a2a;color:var(--green);display:block}
+.msg.err{background:#3a1a1a;color:var(--red);display:block}
+.token-row{display:flex;gap:8px;align-items:center;margin-bottom:6px}
+.token-row input{flex:1}
+.token-note{font-size:.78rem;color:var(--muted);margin-bottom:14px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin:12px 0 18px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.card-label{color:var(--muted);font-size:.78rem;margin-bottom:5px}
+.card-value{font-size:1.25rem;font-weight:700}
+details{margin-top:16px}
+summary{cursor:pointer;color:var(--muted);font-size:.85rem;margin-bottom:10px}
+/* charts */
+.chart-card{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:16px;margin:20px 0}
+.chart-title{font-size:.95rem;font-weight:600}
+.chart-sub{color:var(--muted);font-size:.8rem;margin:2px 0 10px}
+.legend{display:flex;gap:18px;flex-wrap:wrap;font-size:.8rem;color:var(--muted);margin-bottom:6px}
+.legend span.item{display:inline-flex;align-items:center;gap:6px}
+.legend b{color:var(--text);font-weight:600}
+.key{display:inline-block;width:14px;height:0;border-top:2px solid;border-radius:1px}
+.chart{position:relative}
+.chart svg{display:block;width:100%;outline:none}
+.chart svg:focus-visible{outline:1px solid var(--accent);outline-offset:2px;border-radius:4px}
+.chart text{font-size:11px;fill:var(--muted);font-variant-numeric:tabular-nums}
+.chart text.strong{fill:var(--text);font-weight:600}
+.tip{position:absolute;pointer-events:none;background:#0f1117;border:1px solid var(--border);border-radius:6px;padding:8px 10px;font-size:.78rem;min-width:150px;display:none;z-index:5;box-shadow:0 4px 14px rgba(0,0,0,.4)}
+.tip .tip-head{color:var(--muted);margin-bottom:4px}
+.tip .tip-row{display:flex;align-items:center;gap:6px;white-space:nowrap}
+.tip .tip-row b{color:var(--text);min-width:44px;text-align:right;font-variant-numeric:tabular-nums}
+.tip .tip-row span.name{color:var(--muted)}
+.tip .tip-row.hl span.name{color:var(--text)}
+@media (max-width:640px){body{padding:14px}.bar-label{width:120px}}
+</style>
+</head>
+<body>
+<h1>&#128202; Daily Stock &amp; Sector Rankings</h1>
+<div class="banner" id="stale-banner" role="status"></div>
+<div class="controls">
+  <label for="date-select">Date:</label>
+  <select id="date-select"></select>
+  <span id="meta" style="color:var(--muted);font-size:.82rem"></span>
+</div>
+<div class="tabs" role="tablist">
+  <button class="tab active" data-tab="sector">Sector Rankings</button>
+  <button class="tab" data-tab="global">Global Rankings</button>
+  <button class="tab" data-tab="drill">Sector Drill-Down</button>
+  <button class="tab" data-tab="paper">Paper Portfolio</button>
+  <button class="tab" data-tab="journal">Log a Decision</button>
+</div>
+
+<div id="sector" class="panel active">
+  <p class="caption" id="sector-caption"></p>
+  <div class="table-wrap"><table id="sector-table"></table></div>
+  <div class="bar-wrap" id="sector-bars"></div>
+
+  <div class="controls" style="margin:28px 0 0">
+    <label for="trend-sector">Highlight:</label>
+    <select id="trend-sector"></select>
+    <span class="ctl-label">Range:</span>
+    <span class="seg" id="trend-range">
+      <button type="button" data-days="21" aria-pressed="false">1M</button>
+      <button type="button" data-days="63" aria-pressed="false">3M</button>
+      <button type="button" data-days="0" aria-pressed="true">All</button>
+    </span>
+  </div>
+  <figure class="chart-card" style="margin-top:12px">
+    <div class="chart-title" id="trend-title">Sector score trend</div>
+    <div class="chart-sub">Average GlobalScore of each sector's stocks, one point per stored trading day. Click a row above to highlight that sector.</div>
+    <div class="legend" id="trend-legend"></div>
+    <div class="chart" id="trend-chart"></div>
+    <details>
+      <summary>Show as table</summary>
+      <div class="table-wrap tall"><table id="trend-table"></table></div>
+    </details>
+  </figure>
+</div>
+
+<div id="global" class="panel">
+  <p class="caption" id="global-caption"></p>
+  <div class="table-wrap"><table id="global-table"></table></div>
+</div>
+
+<div id="drill" class="panel">
+  <div class="controls">
+    <label for="drill-sector">Sector:</label>
+    <select id="drill-sector"></select>
+  </div>
+  <div class="table-wrap"><table id="drill-table"></table></div>
+</div>
+
+<div id="paper" class="panel">
+  <h2>Prospective Paper Portfolio</h2>
+  <div class="banner show" id="paper-warning"></div>
+  <div class="banner" id="paper-rebuild" role="status">&#9888; These figures predate an accounting fix (daily returns were compounded against the last rebalance price). The ledger is rebuilt automatically on the next daily run.</div>
+  <p class="caption" id="paper-rules"></p>
+  <div class="cards">
+    <div class="card"><div class="card-label">Status</div><div class="card-value" id="paper-status">—</div></div>
+    <div class="card"><div class="card-label">Top 5 equity</div><div class="card-value" id="paper-top">—</div></div>
+    <div class="card"><div class="card-label">Long-short equity</div><div class="card-value" id="paper-ls">—</div></div>
+    <div class="card"><div class="card-label">SPY equity</div><div class="card-value" id="paper-spy">—</div></div>
+  </div>
+  <p class="caption" id="paper-pending"></p>
+  <figure class="chart-card">
+    <div class="chart-title">Equity since first paper trade</div>
+    <div class="chart-sub">Growth of 1.00, after 10 bps one-way costs. Table below lists every value.</div>
+    <div class="legend" id="paper-legend"></div>
+    <div class="chart" id="paper-chart"></div>
+  </figure>
+  <div class="table-wrap tall"><table id="paper-table"></table></div>
+</div>
+
+<div id="journal" class="panel">
+  <h2 style="margin-bottom:4px">Log a Decision</h2>
+  <p class="caption" style="margin-bottom:14px">Sector-level relative-value calls. Outcome filled in at Phase 3 review.</p>
+  <p class="field" style="font-size:.85rem;color:var(--muted);margin-bottom:4px">GitHub token (saved in your browser only):</p>
+  <div class="token-row">
+    <input type="password" id="gh-token" placeholder="github_pat_..." autocomplete="off" />
+    <button class="btn" onclick="saveToken()">Save</button>
+    <button class="btn muted" onclick="clearToken()">Clear</button>
+  </div>
+  <p class="token-note" id="token-status"></p>
+  <p class="token-note">This page is public, so use a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">fine-grained token</a> limited to this one repository with only <b>Contents: Read and write</b>, and give it an expiry. Never paste a classic token with full <code>repo</code> scope here.</p>
+  <div class="form-grid">
+    <div class="form-group">
+      <label class="field" for="j-date">Date</label>
+      <input type="date" id="j-date" />
+    </div>
+    <div class="form-group">
+      <label class="field" for="j-type">Decision type</label>
+      <select class="field" id="j-type">
+        <option>Open / increase overweight</option>
+        <option>Trim / reduce overweight</option>
+        <option>Rotate into this sector from another</option>
+        <option>Watch only (no action)</option>
+      </select>
+    </div>
+    <div class="form-group">
+      <label class="field" for="j-sector">Sector</label>
+      <select class="field" id="j-sector">
+__SECTOR_OPTIONS__
+      </select>
+    </div>
+    <div class="form-group">
+      <label class="field" for="j-decision">What did you decide?</label>
+      <textarea id="j-decision" placeholder="e.g. Overweighted Technology vs Energy"></textarea>
+    </div>
+    <div class="form-group">
+      <label class="field">Did the sector rankings change this vs what you would have done otherwise?</label>
+      <div class="radio-group">
+        <label><input type="radio" name="influenced" value="Y" checked> Yes</label>
+        <label><input type="radio" name="influenced" value="N"> No</label>
+      </div>
+    </div>
+    <div class="form-group">
+      <label class="field" for="j-reason">Why? (cite the specific number)</label>
+      <textarea id="j-reason"></textarea>
+    </div>
+    <div class="form-group">
+      <label class="field" for="j-notes">Notes (optional)</label>
+      <textarea id="j-notes"></textarea>
+    </div>
+    <button class="btn" onclick="submitEntry()">Save entry</button>
+    <div class="msg" id="j-msg"></div>
+  </div>
+  <details>
+    <summary>View past entries</summary>
+    <button class="btn muted" style="margin:8px 0" onclick="loadJournal()">Load entries</button>
+    <div class="table-wrap"><table id="journal-table"></table></div>
+  </details>
+</div>
+
+<script id="db" type="application/json">__DB_JSON__</script>
+<script>
+const DB   = JSON.parse(document.getElementById("db").textContent);
+const REPO = __REPO_JSON__;
+const ETFS = __ETFS_JSON__;
+const JPATH = "data/decision_journal.csv";
+const STALE_AFTER_DAYS = 4;   // a long weekend is 4 calendar days; anything more is a missed run
+
+function $(id){ return document.getElementById(id); }
+
+// ── token ────────────────────────────────────────────────────────────────────
+function saveToken(){
+  var t=$("gh-token").value.trim();
+  if(!t) return;
+  localStorage.setItem("gh_token",t);
+  $("gh-token").value="";
+  updateTokenStatus();
+}
+function clearToken(){ localStorage.removeItem("gh_token"); updateTokenStatus(); }
+function getToken(){ return localStorage.getItem("gh_token")||""; }
+function updateTokenStatus(){
+  var el=$("token-status");
+  if(getToken()){ el.textContent="Token saved in this browser."; $("gh-token").placeholder="token saved"; }
+  else { el.textContent="No token saved yet."; $("gh-token").placeholder="github_pat_..."; }
+}
+
+// ── GitHub API ───────────────────────────────────────────────────────────────
+async function ghGet(path){
+  var r=await fetch("https://api.github.com/repos/"+REPO+"/contents/"+path,
+    {headers:{"Authorization":"Bearer "+getToken(),"Accept":"application/vnd.github+json"}});
+  if(r.status===404) return null;
+  if(!r.ok) throw new Error("GitHub read error "+r.status);
+  return r.json();
+}
+async function ghPut(path,content,sha,message){
+  var body={message:message,content:btoa(unescape(encodeURIComponent(content))),branch:"main"};
+  if(sha) body.sha=sha;
+  var r=await fetch("https://api.github.com/repos/"+REPO+"/contents/"+path,
+    {method:"PUT",headers:{"Authorization":"Bearer "+getToken(),"Accept":"application/vnd.github+json","Content-Type":"application/json"},body:JSON.stringify(body)});
+  if(!r.ok) throw new Error("GitHub write error "+r.status+": "+await r.text());
+}
+
+// ── CSV helpers ──────────────────────────────────────────────────────────────
+function appendCSV(text,row){
+  var cols=["Date","Decision","DashboardInfluenced","Reason","Outcome","Notes","Ticker"];
+  function esc(v){ return (v.includes(",")||v.includes('"')||v.includes("\n")) ? '"'+v.replace(/"/g,'""')+'"' : v; }
+  var line=row.map(esc).join(",");
+  if(!text.trim()) return cols.join(",")+"\n"+line+"\n";
+  return text.trimEnd()+"\n"+line+"\n";
+}
+
+function parseCSV(text){
+  var rows=[],row=[],field="",quoted=false;
+  for(var i=0;i<text.length;i++){
+    var ch=text[i];
+    if(quoted){
+      if(ch==='"'&&text[i+1]==='"'){field+='"';i++;}
+      else if(ch==='"'){quoted=false;}
+      else{field+=ch;}
+    }else if(ch==='"'){quoted=true;}
+    else if(ch===","){row.push(field);field="";}
+    else if(ch==="\n"){
+      row.push(field);rows.push(row);row=[];field="";
+    }else if(ch!=="\r"){field+=ch;}
+  }
+  if(quoted) throw new Error("Journal CSV contains an unterminated quoted field.");
+  if(field||row.length){row.push(field);rows.push(row);}
+  return rows;
+}
+
+async function submitEntry(){
+  var msg=$("j-msg");
+  msg.className="msg"; msg.textContent="";
+  if(!getToken()){msg.className="msg err";msg.textContent="Save your GitHub token first.";return;}
+  var decision=$("j-decision").value.trim();
+  if(!decision){msg.className="msg err";msg.textContent="Add a description before saving.";return;}
+  var sector=$("j-sector").value;
+  var dtype=$("j-type").value;
+  var influenced=document.querySelector("input[name=influenced]:checked").value;
+  var reason=$("j-reason").value.trim();
+  var notes=$("j-notes").value.trim();
+  var date=$("j-date").value;
+  var ticker=ETFS[sector]||sector;
+  var row=[date,"["+dtype+"] "+decision,influenced,reason,"",notes,ticker];
+  try{
+    var existing=await ghGet(JPATH);
+    var oldText=existing?decodeURIComponent(escape(atob(existing.content.replace(/\n/g,"")))):"";
+    var newText=appendCSV(oldText,row);
+    await ghPut(JPATH,newText,existing?existing.sha:null,"Journal: "+date+" ("+sector+")");
+    msg.className="msg ok"; msg.textContent="Saved!";
+    ["j-decision","j-reason","j-notes"].forEach(function(id){$(id).value="";});
+  }catch(e){msg.className="msg err";msg.textContent=e.message;}
+}
+
+async function loadJournal(){
+  if(!getToken()){alert("Save your GitHub token first.");return;}
+  try{
+    var existing=await ghGet(JPATH);
+    var tbl=$("journal-table");
+    if(!existing){tbl.innerHTML="<tr><td>No entries yet.</td></tr>";return;}
+    var text=decodeURIComponent(escape(atob(existing.content.replace(/\n/g,""))));
+    var parsed=parseCSV(text);
+    var cols=parsed[0]||[];
+    var rows=parsed.slice(1).reverse();
+    buildTable(tbl,cols,rows,{});
+  }catch(e){alert(e.message);}
+}
+
+// ── formatting ───────────────────────────────────────────────────────────────
+var PCT_COLS={"ret_1M":1,"ret_3M":1,"ret_6M":1,"ret_12M":1,"dist_from_52w_high":1,"dist_from_52w_low":1,"realized_vol_21d":1,"rel_ret_3M_vs_market":1,"rel_ret_3M_vs_sector":1};
+var DOLLAR_COLS={"Price":1};
+var SCORE_COLS={"GlobalScore":1,"SectorScore":1,"AvgGlobalScore":1,"MedianGlobalScore":1};
+var CHANGE_COLS={"ScoreChange":1,"BreadthChange":1,"RankChange":1};
+var EQUITY_COLS={"Top 5 Equity":1,"Long-Short Equity":1,"SPY Equity":1};
+var LABELS={
+  "AvgGlobalScore":"Avg score","MedianGlobalScore":"Median score","NumConstituents":"Stocks",
+  "BreadthPct":"Breadth >60","RankChange":"Rank chg","ScoreChange":"Score chg","BreadthChange":"Breadth chg",
+  "GlobalScore":"Global score","SectorScore":"Sector score",
+  "ret_1M":"1M","ret_3M":"3M","ret_6M":"6M","ret_12M":"12M",
+  "dist_from_52w_high":"vs 52w high","dist_from_52w_low":"vs 52w low","realized_vol_21d":"Vol 21d",
+  "trend_r2_63d":"Trend R\u00b2 63d","rsi_14":"RSI 14",
+  "rel_ret_3M_vs_market":"3M vs SPY","rel_ret_3M_vs_sector":"3M vs sector ETF"
+};
+
+function escHtml(val){
+  return String(val).replace(/[&<>"']/g,function(ch){
+    return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch];
+  });
+}
+
+function fmt(col,val){
+  if(val===null||val===undefined||val==="") return "\u2014";
+  if(DOLLAR_COLS[col]) return "$"+Number(val).toFixed(2);
+  if(col==="BreadthPct") return Number(val).toFixed(0)+"%";
+  if(PCT_COLS[col]) return (Number(val)*100).toFixed(1)+"%";
+  if(col==="rsi_14") return Number(val).toFixed(0);
+  if(col==="trend_r2_63d") return Number(val).toFixed(2);
+  if(SCORE_COLS[col]) return Number(val).toFixed(1);
+  if(EQUITY_COLS[col]) return Number(val).toFixed(3)+"x";
+  if(CHANGE_COLS[col]){
+    var n=Number(val);
+    var digits=col==="RankChange"?0:1;
+    var suffix=col==="BreadthChange"?"pp":"";
+    var arrow=n>0?"\u25b2":n<0?"\u25bc":"\u2192";
+    var cls=n>0?"up":n<0?"down":"";
+    return '<span class="'+cls+'">'+arrow+" "+(n>0?"+":"")+n.toFixed(digits)+suffix+"</span>";
+  }
+  return escHtml(val);
+}
+
+// opts: {rank:true} shows each row's original position; {pickCol:i,onPick:fn,picked:value} makes rows selectable.
+function buildTable(tableEl,cols,rows,opts){
+  opts=opts||{};
+  var sortCol=-1,sortAsc=false;
+  var indexed=rows.map(function(r,i){return {r:r,n:i+1};});
+  function render(data){
+    var head="<thead><tr>"+(opts.rank?"<th>#</th>":"")+cols.map(function(c,i){
+      return '<th data-i="'+i+'" title="'+escHtml(c)+'">'+escHtml(LABELS[c]||c)+"</th>";
+    }).join("")+"</tr></thead>";
+    var body="<tbody>"+data.map(function(item){
+      var pick=opts.onPick?' class="pick'+(item.r[opts.pickCol]===opts.picked?" picked":"")+'" data-pick="'+escHtml(item.r[opts.pickCol])+'"':"";
+      return "<tr"+pick+">"+(opts.rank?'<td class="rank">'+item.n+"</td>":"")+
+        item.r.map(function(v,i){return "<td>"+fmt(cols[i],v)+"</td>";}).join("")+"</tr>";
+    }).join("")+"</tbody>";
+    tableEl.innerHTML=head+body;
+    tableEl.querySelectorAll("th[data-i]").forEach(function(th){
+      th.addEventListener("click",function(){
+        var i=+th.dataset.i;
+        if(sortCol===i) sortAsc=!sortAsc; else{sortCol=i;sortAsc=false;}
+        render(data.slice().sort(function(a,b){
+          var av=a.r[i],bv=b.r[i];
+          if(av===null||av===undefined) return 1;
+          if(bv===null||bv===undefined) return -1;
+          if(av===bv) return 0;
+          return sortAsc?(av>bv?1:-1):(av<bv?1:-1);
+        }));
+      });
+    });
+    if(opts.onPick){
+      tableEl.querySelectorAll("tr.pick").forEach(function(tr){
+        tr.addEventListener("click",function(){ opts.onPick(tr.dataset.pick); });
+      });
+    }
+  }
+  render(indexed);
+}
+
+function buildBars(el,rows,cols){
+  var si=cols.indexOf("Sector"),vi=cols.indexOf("AvgGlobalScore");
+  el.innerHTML=rows.map(function(r){
+    var pct=Math.max(0,Math.min(100,r[vi])).toFixed(1);
+    return '<div class="bar-row"><div class="bar-label">'+escHtml(r[si])+'</div><div class="bar-track"><div class="bar-fill" style="width:'+pct+'%">'+Number(r[vi]).toFixed(1)+'</div></div></div>';
+  }).join("");
+}
+
+// ── line chart (inline SVG, no dependencies) ─────────────────────────────────
+// cfg: {dates:[iso], series:[{name,color,values,muted}], fmt:fn, tickFmt:fn, ref:{value,label},
+//       endLabel:bool, sortTip:bool, label:string}
+var SVGNS="http://www.w3.org/2000/svg";
+function svgEl(name,attrs,parent){
+  var el=document.createElementNS(SVGNS,name);
+  for(var k in attrs) el.setAttribute(k,attrs[k]);
+  if(parent) parent.appendChild(el);
+  return el;
+}
+function niceTicks(lo,hi,count){
+  var span=hi-lo||1, raw=span/count, mag=Math.pow(10,Math.floor(Math.log10(raw))), norm=raw/mag;
+  var step=(norm<1.5?1:norm<3?2:norm<7?5:10)*mag;
+  var start=Math.floor(lo/step)*step, end=Math.ceil(hi/step)*step, ticks=[];
+  for(var v=start; v<=end+step/2; v+=step) ticks.push(+v.toFixed(10));
+  return ticks;
+}
+var MONTHS=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+function shortDate(iso){ return MONTHS[+iso.slice(5,7)-1]+" "+(+iso.slice(8,10)); }
+
+function lineChart(host,cfg){
+  host.textContent="";
+  var n=cfg.dates.length;
+  if(!n){ host.textContent="No data yet."; return; }
+  var W=Math.max(host.clientWidth||0,320), H=280;
+  var m={l:46,r:cfg.endLabel?62:16,t:12,b:28};
+  var pw=W-m.l-m.r, ph=H-m.t-m.b;
+  var vals=[];
+  cfg.series.forEach(function(s){ s.values.forEach(function(v){ if(v!==null&&v!==undefined) vals.push(v); }); });
+  if(cfg.ref) vals.push(cfg.ref.value);
+  var ticks=niceTicks(Math.min.apply(null,vals),Math.max.apply(null,vals),4);
+  var y0=ticks[0], y1=ticks[ticks.length-1];
+  function X(i){ return m.l+(n===1?pw/2:pw*i/(n-1)); }
+  function Y(v){ return m.t+ph*(1-(v-y0)/(y1-y0)); }
+
+  var svg=svgEl("svg",{viewBox:"0 0 "+W+" "+H,height:H,role:"img",tabindex:"0","aria-label":cfg.label},host);
+  ticks.forEach(function(t,ti){
+    svgEl("line",{x1:m.l,x2:W-m.r,y1:Y(t),y2:Y(t),stroke:ti===0?"var(--axis)":"var(--grid)","stroke-width":1},svg);
+    var tx=svgEl("text",{x:m.l-8,y:Y(t)+4,"text-anchor":"end"},svg); tx.textContent=(cfg.tickFmt||cfg.fmt)(t);
+  });
+  // x ticks: month starts when the range is long, otherwise ~5 evenly spaced dates
+  var xt=[];
+  if(n>45){ for(var i=1;i<n;i++) if(cfg.dates[i].slice(0,7)!==cfg.dates[i-1].slice(0,7)) xt.push([i,MONTHS[+cfg.dates[i].slice(5,7)-1]]); }
+  else { var step=Math.max(1,Math.round(n/5)); for(var j=0;j<n;j+=step) xt.push([j,shortDate(cfg.dates[j])]); }
+  xt.forEach(function(t){
+    if(X(t[0])>W-m.r-10) return;
+    var tx=svgEl("text",{x:X(t[0]),y:H-8,"text-anchor":"middle"},svg); tx.textContent=t[1];
+  });
+  if(cfg.ref){
+    svgEl("line",{x1:m.l,x2:W-m.r,y1:Y(cfg.ref.value),y2:Y(cfg.ref.value),stroke:"var(--muted)","stroke-width":1.5,"stroke-dasharray":"6 4"},svg);
+    var rt=svgEl("text",{x:m.l+6,y:Y(cfg.ref.value)-6},svg); rt.textContent=cfg.ref.label;
+  }
+  function path(s){
+    var d="",pen=false;
+    s.values.forEach(function(v,i){
+      if(v===null||v===undefined){ pen=false; return; }
+      d+=(pen?"L":"M")+X(i).toFixed(1)+" "+Y(v).toFixed(1); pen=true;
+    });
+    return d;
+  }
+  // context lines first, identity lines on top
+  cfg.series.filter(function(s){return s.muted;}).concat(cfg.series.filter(function(s){return !s.muted;})).forEach(function(s){
+    svgEl("path",{d:path(s),fill:"none",stroke:s.color,"stroke-width":s.muted?1.25:2,"stroke-linejoin":"round","stroke-linecap":"round",opacity:s.muted?0.8:1},svg);
+  });
+  cfg.series.forEach(function(s){
+    if(s.muted) return;
+    var last=s.values[n-1];
+    if(last===null||last===undefined) return;
+    svgEl("circle",{cx:X(n-1),cy:Y(last),r:4,fill:s.color,stroke:"var(--surface)","stroke-width":2},svg);
+    if(cfg.endLabel){ var et=svgEl("text",{x:X(n-1)+9,y:Y(last)+4,"class":"strong"},svg); et.textContent=cfg.fmt(last); }
+  });
+
+  // hover / focus layer
+  var cross=svgEl("line",{y1:m.t,y2:m.t+ph,stroke:"var(--muted)","stroke-width":1,visibility:"hidden"},svg);
+  var dots=cfg.series.filter(function(s){return !s.muted;}).map(function(s){
+    return [s,svgEl("circle",{r:4,fill:s.color,stroke:"var(--surface)","stroke-width":2,visibility:"hidden"},svg)];
+  });
+  var tip=document.createElement("div"); tip.className="tip"; host.appendChild(tip);
+  var at=-1;
+  function show(i){
+    at=i;
+    cross.setAttribute("x1",X(i)); cross.setAttribute("x2",X(i)); cross.setAttribute("visibility","visible");
+    dots.forEach(function(d){
+      var v=d[0].values[i];
+      if(v===null||v===undefined){ d[1].setAttribute("visibility","hidden"); return; }
+      d[1].setAttribute("cx",X(i)); d[1].setAttribute("cy",Y(v)); d[1].setAttribute("visibility","visible");
+    });
+    tip.textContent="";
+    var head=document.createElement("div"); head.className="tip-head"; head.textContent=cfg.dates[i]; tip.appendChild(head);
+    var rows=cfg.series.filter(function(s){ return s.values[i]!==null&&s.values[i]!==undefined; });
+    if(cfg.sortTip) rows=rows.slice().sort(function(a,b){ return b.values[i]-a.values[i]; });
+    rows.forEach(function(s){
+      var row=document.createElement("div"); row.className="tip-row"+(s.muted?"":" hl");
+      var key=document.createElement("span"); key.className="key"; key.style.borderTopColor=s.color;
+      var val=document.createElement("b"); val.textContent=cfg.fmt(s.values[i]);
+      var name=document.createElement("span"); name.className="name"; name.textContent=s.name;
+      row.appendChild(key); row.appendChild(val); row.appendChild(name); tip.appendChild(row);
+    });
+    tip.style.display="block";
+    var px=X(i)/W*host.clientWidth, tw=tip.offsetWidth;
+    tip.style.left=(px+14+tw>host.clientWidth?Math.max(0,px-14-tw):px+14)+"px";
+    tip.style.top=m.t+"px";
+  }
+  function hide(){ at=-1; cross.setAttribute("visibility","hidden"); dots.forEach(function(d){d[1].setAttribute("visibility","hidden");}); tip.style.display="none"; }
+  function nearest(ev){
+    var box=svg.getBoundingClientRect();
+    var x=(ev.clientX-box.left)/box.width*W;
+    return Math.max(0,Math.min(n-1,Math.round((x-m.l)/pw*(n-1))));
+  }
+  svg.addEventListener("pointermove",function(ev){ show(nearest(ev)); });
+  svg.addEventListener("pointerleave",hide);
+  svg.addEventListener("focus",function(){ if(at<0) show(n-1); });
+  svg.addEventListener("blur",hide);
+  svg.addEventListener("keydown",function(ev){
+    if(ev.key==="ArrowLeft"){ show(Math.max(0,(at<0?n-1:at)-1)); ev.preventDefault(); }
+    else if(ev.key==="ArrowRight"){ show(Math.min(n-1,(at<0?n-1:at)+1)); ev.preventDefault(); }
+    else if(ev.key==="Escape"){ hide(); }
+  });
+}
+
+function legendItem(host,color,name,value){
+  var item=document.createElement("span"); item.className="item";
+  var key=document.createElement("span"); key.className="key"; key.style.borderTopColor=color;
+  var label=document.createElement("span"); label.textContent=name;
+  item.appendChild(key); item.appendChild(label);
+  if(value!==undefined){ var b=document.createElement("b"); b.textContent=value; item.appendChild(b); }
+  host.appendChild(item);
+}
+
+// ── sector trend (one sector highlighted, the rest as context) ───────────────
+var trendSector=null, trendDays=0;
+function renderTrend(){
+  var T=DB.trends, names=Object.keys(T.scores).sort();
+  if(!trendSector||!T.scores[trendSector]) trendSector=names[0];
+  var from=trendDays?Math.max(0,T.dates.length-trendDays):0;
+  var dates=T.dates.slice(from);
+  var series=names.map(function(name){
+    var hl=name===trendSector;
+    return {name:name,values:T.scores[name].slice(from),muted:!hl,color:hl?"var(--series-1)":"var(--context)"};
+  });
+  $("trend-title").textContent="Sector score trend \u2014 "+trendSector;
+  var legend=$("trend-legend"); legend.textContent="";
+  legendItem(legend,"var(--series-1)",trendSector);
+  legendItem(legend,"var(--context)","Other sectors");
+  lineChart($("trend-chart"),{dates:dates,series:series,endLabel:true,sortTip:true,
+    fmt:function(v){return Number(v).toFixed(1);},
+    tickFmt:function(v){return String(Math.round(v));},
+    label:"Line chart of average GlobalScore by sector over time, "+trendSector+" highlighted"});
+  var ranks=T.ranks[trendSector].slice(from), scores=T.scores[trendSector].slice(from);
+  var rows=dates.map(function(d,i){ return [d,scores[i],ranks[i]]; }).reverse();
+  buildTable($("trend-table"),["Date","AvgGlobalScore","Sector rank"],rows,{});
+  $("trend-sector").value=trendSector;
+  document.querySelectorAll("#sector-table tr.pick").forEach(function(tr){
+    tr.classList.toggle("picked",tr.dataset.pick===trendSector);
+  });
+}
+function pickSector(name){ trendSector=name; renderTrend(); }
+
+// ── per-date views ───────────────────────────────────────────────────────────
+var current=null;
+function render(d){
+  current=d;
+  var scored=d.global_rows.length;
+  var meta=scored+" tickers scored";
+  if(d.date===DB.latest&&DB.missing_tickers.length) meta+=" \u00b7 no price bar for "+DB.missing_tickers.join(", ")+" (skipped)";
+  if(d.note) meta+=" \u00b7 "+d.note;
+  $("meta").textContent=meta;
+  var hasPrior=d.sector_cols.indexOf("ScoreChange")>=0;
+  var changes=hasPrior?"Changes vs. prior stored date ("+d.prior+").":"No prior date for comparison yet.";
+  $("sector-caption").textContent=changes+" Breadth = share of the sector's stocks scoring above 60.";
+  $("global-caption").textContent=hasPrior?"Rank chg = places moved since "+d.prior+" (\u25b2 = up the table).":"";
+  buildTable($("sector-table"),d.sector_cols,d.sector_rows,
+    {rank:true,pickCol:d.sector_cols.indexOf("Sector"),onPick:pickSector,picked:trendSector});
+  buildBars($("sector-bars"),d.sector_rows,d.sector_cols);
+  buildTable($("global-table"),d.global_cols,d.global_rows,{rank:true});
+  var ds=$("drill-sector"),prev=ds.value;
+  ds.innerHTML=Object.keys(d.drill).sort().map(function(s){return '<option value="'+escHtml(s)+'">'+escHtml(s)+"</option>";}).join("");
+  if(prev&&d.drill[prev]) ds.value=prev;
+  renderDrill();
+}
+function renderDrill(){
+  var s=$("drill-sector").value;
+  if(!current||!current.drill[s]) return;
+  buildTable($("drill-table"),current.drill_cols,current.drill[s],{rank:true});
+}
+
+// Older dates live in data/<date>.json and are fetched only when selected.
+var loadToken=0;
+async function selectDate(dateStr){
+  var token=++loadToken;
+  if(!DB.data[dateStr]){
+    var panels=document.querySelectorAll("#sector,#global,#drill");
+    panels.forEach(function(p){p.classList.add("loading");});
+    try{
+      var r=await fetch("data/"+dateStr+".json");
+      if(!r.ok) throw new Error("HTTP "+r.status);
+      DB.data[dateStr]=await r.json();
+    }catch(e){
+      if(token===loadToken){
+        $("meta").textContent="Couldn\u2019t load "+dateStr+" ("+e.message+"). Older dates are fetched from the published site and aren\u2019t available when this file is opened directly.";
+        panels.forEach(function(p){p.classList.remove("loading");});
+      }
+      return;
+    }
+    panels.forEach(function(p){p.classList.remove("loading");});
+  }
+  if(token===loadToken) render(DB.data[dateStr]);
+}
+
+// ── paper portfolio ──────────────────────────────────────────────────────────
+function renderPaper(){
+  var p=DB.paper||{};
+  $("paper-warning").textContent=p.disclaimer||"Paper research only.";
+  $("paper-rebuild").classList.toggle("show",!!p.needs_rebuild);
+  $("paper-rules").textContent=p.rules||"";
+  $("paper-status").textContent=p.status||"Not initialized";
+  function equity(v){return v===null||v===undefined?"\u2014":Number(v).toFixed(3)+"x";}
+  var latest=p.latest||{};
+  $("paper-top").textContent=equity(latest.top5_equity);
+  $("paper-ls").textContent=equity(latest.long_short_equity);
+  $("paper-spy").textContent=equity(latest.spy_equity);
+  var pending=p.pending;
+  $("paper-pending").textContent=pending
+    ? "Pending next-close signal from "+pending.signal_date+" \u2014 Top: "+pending.top.join(", ")+" | Bottom: "+pending.bottom.join(", ")
+    : "No pending rebalance signal."+(latest.top&&latest.top.length?" Holding Top: "+latest.top.join(", ")+" | Bottom: "+latest.bottom.join(", "):"");
+  var eq=p.equity||{dates:[]};
+  var series=[
+    {name:"Top 5",color:"var(--series-1)",values:eq.top5||[]},
+    {name:"Long-short",color:"var(--series-2)",values:eq.long_short||[]},
+    {name:"SPY",color:"var(--series-3)",values:eq.spy||[]}
+  ];
+  var legend=$("paper-legend"); legend.textContent="";
+  series.forEach(function(s){ legendItem(legend,s.color,s.name,s.values.length?equity(s.values[s.values.length-1]):undefined); });
+  lineChart($("paper-chart"),{dates:eq.dates,series:series,ref:{value:1,label:"Start 1.00x"},
+    fmt:function(v){return Number(v).toFixed(2)+"x";},
+    label:"Line chart of paper portfolio equity: Top 5, long-short and SPY"});
+  buildTable($("paper-table"),p.ledger_cols||[],p.ledger_rows||[],{});
+}
+
+function renderStaleBanner(){
+  var parts=DB.latest.split("-");
+  var latest=new Date(+parts[0],+parts[1]-1,+parts[2]);
+  var now=new Date(); now.setHours(0,0,0,0);
+  var age=Math.round((now-latest)/86400000);
+  if(age<=STALE_AFTER_DAYS) return;
+  var el=$("stale-banner");
+  el.textContent="\u26a0 Stale data: the newest stored date is "+DB.latest+" ("+age+" days ago). The daily job may be failing \u2014 ";
+  var link=document.createElement("a");
+  link.href="https://github.com/"+REPO+"/actions"; link.target="_blank"; link.rel="noopener";
+  link.textContent="check the workflow runs";
+  el.appendChild(link); el.appendChild(document.createTextNode("."));
+  el.classList.add("show");
+}
+
+// ── init ─────────────────────────────────────────────────────────────────────
+var dateSelect=$("date-select");
+DB.dates.forEach(function(d){var o=document.createElement("option");o.value=o.textContent=d;dateSelect.appendChild(o);});
+dateSelect.value=DB.latest;
+dateSelect.addEventListener("change",function(){selectDate(dateSelect.value);});
+$("drill-sector").addEventListener("change",renderDrill);
+document.querySelectorAll(".tab").forEach(function(tab){
+  tab.addEventListener("click",function(){
+    document.querySelectorAll(".tab,.panel").forEach(function(el){el.classList.remove("active");});
+    tab.classList.add("active");
+    $(tab.dataset.tab).classList.add("active");
+    if(tab.dataset.tab==="paper") renderPaper();   // charts need a visible container to size
+    if(tab.dataset.tab==="sector") renderTrend();
+  });
+});
+var trendSelect=$("trend-sector");
+Object.keys(DB.trends.scores).sort().forEach(function(s){var o=document.createElement("option");o.value=o.textContent=s;trendSelect.appendChild(o);});
+trendSelect.addEventListener("change",function(){pickSector(trendSelect.value);});
+document.querySelectorAll("#trend-range button").forEach(function(btn){
+  btn.addEventListener("click",function(){
+    document.querySelectorAll("#trend-range button").forEach(function(b){b.setAttribute("aria-pressed",b===btn?"true":"false");});
+    trendDays=+btn.dataset.days; renderTrend();
+  });
+});
+var resizeTimer=null;
+window.addEventListener("resize",function(){
+  clearTimeout(resizeTimer);
+  resizeTimer=setTimeout(function(){
+    if($("sector").classList.contains("active")) renderTrend();
+    if($("paper").classList.contains("active")) renderPaper();
+  },150);
+});
+
+var todayLocal=new Date();
+$("j-date").value=todayLocal.getFullYear()+"-"+String(todayLocal.getMonth()+1).padStart(2,"0")+"-"+String(todayLocal.getDate()).padStart(2,"0");
+updateTokenStatus();
+renderStaleBanner();
+var first=DB.data[DB.latest];
+trendSector=first.sector_rows.length?first.sector_rows[0][first.sector_cols.indexOf("Sector")]:null;
+render(first);
+renderTrend();
+renderPaper();
+</script>
+</body>
+</html>

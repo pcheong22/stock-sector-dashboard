@@ -1,8 +1,14 @@
-# Daily Stock & Sector Ranking Dashboard — Phase 1
+# Daily Stock & Sector Ranking Dashboard
 
-Implements the Phase 1 scope from `phase1_build_handoff.md`: a daily-use
-dashboard built on a validated momentum/relative-strength model, with
-append-only historical storage from day one.
+A daily-use dashboard built on a momentum / relative-strength model, with
+append-only historical storage from day one. A GitHub Actions job scores
+~110 large-cap stocks across the 11 sectors after each US close, stores the
+day, and publishes a static dashboard with GitHub Pages.
+
+- **Dashboard:** `docs/index.html`, served by GitHub Pages
+  (`https://<user>.github.io/stock-sector-dashboard/`).
+- **Data:** `data/` — the historical store is the project's most valuable
+  long-term asset, so nothing in normal operation overwrites or deletes it.
 
 ## Architecture
 
@@ -15,134 +21,175 @@ Scores
 ```
 
 The dashboard only ever reads from the storage layer; the storage layer
-only ever receives output from a `ScoringEngine`. Nothing here is more
-abstract than that on purpose — see the handoff doc for why.
+only ever receives output from a `ScoringEngine`.
 
 ## Files
 
 | File | Role |
 |---|---|
-| `config.py` | Stock universe, sector mapping, benchmark/sector ETFs |
-| `data_fetch.py` | Daily price pull (Yahoo Finance via `yfinance`) |
-| `features.py` | Feature engineering (returns, RSI, trend R², vol, relative strength) |
+| `config.py` | Stock universe, sector mapping, benchmark/sector ETFs, data-quality limit |
+| `data_fetch.py` | Daily price pull (Yahoo Finance via `yfinance`) and the checks that decide whether a day is safe to store |
+| `features.py` | Feature engineering (returns, RSI, trend R², vol, relative strength), for the latest date or any past date |
 | `scoring_engine.py` | `ScoringEngine` abstract interface |
 | `momentum_model.py` | `MomentumModel`, the first `ScoringEngine` implementation |
-| `storage.py` | Append-only historical Parquet/CSV store, matching the handoff schema exactly |
-| `run_daily.py` | The script to run once per trading day: fetch → features → score → store |
+| `storage.py` | Append-only historical Parquet store plus a CSV mirror |
+| `run_daily.py` | The daily script: fetch → validate → features → score → store → paper portfolio |
 | `paper_trading.py` | Paper-only Top-5 and Top-minus-Bottom portfolio ledger; no broker integration |
-| `dashboard.py` | Streamlit UI: global rankings, sector rankings, sector drill-down |
+| `generate_html.py` | Builds the static dashboard in `docs/` from `templates/dashboard.html` |
+| `dashboard.py` | Optional Streamlit UI over the same data |
 | `decision_journal.py` | Phase 2 decision log + Phase 3 batch outcome review |
+| `.github/workflows/daily.yml` | The scheduled job |
 
-## Running it
+## How the daily job works
+
+The workflow runs twice per trading day and is safe to run any number of times:
+
+- **21:30 UTC, Mon–Fri** — the primary run (4:30pm New York in winter,
+  5:30pm in summer).
+- **23:30 UTC, Mon–Fri** — a catch-up run. It does nothing if the day is
+  already stored.
+
+Both are deliberately before 8pm New York. Later in the evening Yahoo returns
+the day's bar with no closing price (every run that GitHub delayed past that
+point in September 2026 hit this). Such a run now simply finds nothing new and
+the next run fills the day in.
+
+Each run:
+
+1. Fetches ~14 months of prices and drops incomplete bars. A bar dated today
+   is ignored until the New York session has closed.
+2. Checks the data **before storing anything**: SPY and every sector ETF must
+   have a bar for the run date, and at most `MAX_MISSING_TICKERS` (5) universe
+   tickers may be missing. Otherwise the run fails and stores nothing.
+3. Skips (and reports) any ticker with no bar on the run date instead of
+   scoring it on a stale price. If the same ticker keeps appearing in that
+   warning, it has probably been delisted or renamed — replace it in
+   `config.py`.
+4. Stores the day, and **fills in any trading date the store is missing**
+   (within about two months — as far back as the fetched history allows a
+   full 12-month feature window). Filled days carry a `Backfilled on …` note
+   in `CorporateActionNote` because they use prices as restated on the day
+   they were filled, not as seen live.
+5. Advances the paper portfolio, regenerates `docs/`, and commits `data/` and
+   `docs/`. If something else pushed in the meantime (a journal entry), it
+   rebases and retries.
+
+If a scheduled run fails, the workflow opens an issue titled **“Daily pipeline
+is failing”** (and comments on it for repeat failures); the issue closes
+itself on the next successful scheduled run. The dashboard also shows a
+**stale data** banner when the newest stored date is more than four days old.
+
+### Running it by hand
+
+Actions tab → *Daily Stock & Sector Scoring* → **Run workflow**. The options:
+
+| Option | What it does |
+|---|---|
+| *(none)* | A normal run |
+| `backfill_missing` | Fetches 3 years of prices and fills **every** missing trading date since the first stored one |
+| `rebuild_paper_ledger` | Replays the recorded paper signals with fresh prices and rewrites the ledger |
+| `as_of` | Builds or replaces one specific date |
+| `dry_run` | Does everything except commit; uploads `data/` and `docs/` as an artifact |
+
+The same switches exist locally:
 
 ```bash
-pip install -r requirements.txt
-
-# Once per trading day:
-python run_daily.py
-
-# View the dashboard:
-streamlit run dashboard.py
+pip install -r requirements.lock      # Python 3.11
+python run_daily.py                   # normal run
+python run_daily.py --backfill-missing
+python run_daily.py --rebuild-paper-ledger
+python run_daily.py --as-of 2026-09-21
+python generate_html.py               # rebuild docs/
+python -m unittest discover           # tests (no network needed)
+streamlit run dashboard.py            # optional Streamlit UI
 ```
 
-The first run will only have one day of history, which is enough for the
-Global/Sector Rankings tabs (current-day scores don't need history) but
-not for forward-return analysis — that accumulates as you keep running
-`run_daily.py` each trading day.
+**Adjusting the schedule:** edit the `cron:` lines in
+`.github/workflows/daily.yml` (`minute hour day month weekday`, always UTC).
+
+## The dashboard
+
+`docs/index.html` holds the latest date, the sector trend series and the
+paper portfolio. Each stored date also has a small `docs/data/YYYY-MM-DD.json`
+that the page fetches only when you pick that date, so the page stays small
+and a daily commit adds one small file. (Opening `index.html` straight from
+disk shows the latest date only; older dates need the published site.)
+
+- **Sector Rankings** — average score, breadth, and rank/score/breadth change
+  versus the prior stored date, plus a trend chart: pick a sector (or click
+  its row) to highlight it against the others.
+- **Global Rankings** — all stocks, with places moved since the prior date.
+- **Sector Drill-Down** — every feature for one sector's stocks.
+- **Paper Portfolio** — equity curves and the full ledger.
+- **Log a Decision** — writes to `data/decision_journal.csv` through the
+  GitHub API. The page is public, so use a **fine-grained token limited to
+  this repository with only “Contents: Read and write”**, with an expiry. It
+  is stored only in your browser.
 
 ## Prospective paper portfolio
 
-The daily pipeline also maintains a deliberately non-live paper portfolio
-under the **Paper Portfolio** dashboard tab. Its rules are frozen so the
-prospective results remain comparable:
+The daily pipeline maintains a deliberately non-live paper portfolio. Its
+rules are frozen so the prospective results remain comparable:
 
 - rank the 11 dashboard sectors by average constituent `GlobalScore`;
-- select the Top 5 and Bottom 5 every 10 stored trading days;
+- select the Top 5 and Bottom 5 every 10 trading days;
 - execute hypothetically at the next trading-day close using the mapped
   sector ETFs;
 - charge 10 basis points one-way on measured sector-membership turnover;
 - track Top 5 Long, Top 5 minus Bottom 5, and SPY from a $1 starting value.
+
+Each day's return is measured from the previous processed close to the run
+date's close, both taken from the same price fetch, so dividends are counted
+and both prices are on one adjustment basis. The 10-day cadence counts real
+trading days, so a missed run cannot stretch a holding period.
 
 The files `data/paper_trading_signals.csv`, `data/paper_trading_orders.csv`,
 `data/paper_trading_ledger.csv`, and `data/paper_trading_state.json` are the
 audit trail. Every recorded order is explicitly labeled `NO — PAPER ONLY`.
 There is no broker API, order routing, or live-capital capability.
 
-## Running it fully automatically (recommended — zero daily friction)
+## Known data caveats
 
-The lowest-friction option isn't Colab at all — it's **GitHub Actions**, which
-runs `run_daily.py` on a schedule in the cloud, with no machine of yours
-involved and nothing for you to open each day. Colab can do this too, but
-only with a paid Colab Pro scheduler; GitHub Actions does it for free.
+- **Paper ledger before December 2026.** The first version of the ledger
+  measured each day's move against the price at the last rebalance and then
+  compounded that every day, which overstated every gain and loss (it showed
+  SPY at 1.46x when it was roughly 0.95x). The ledger is rebuilt from the
+  recorded signals — which sectors were picked on which date is unchanged;
+  only the accounting is recomputed. Git history keeps the old files.
+- **Retired tickers.** EA, WBD, AVB and EQR stopped trading between August
+  and October 2026 but kept being scored on frozen prices (with neutral
+  scores of roughly 40–65) until they were replaced by TTWO, LYV, CBRE and CCI
+  in December 2026. Their rows remain in the append-only history and slightly
+  distort the Communication Services and Real Estate sector averages over
+  that period.
+- **Missed days.** 2026-07-13, 07-30, 09-21 and 09-28 to 10-02 had no run.
+  Once filled with `backfill_missing` they carry the backfill note described
+  above. While they were missing, the "every 10 trading days" signal cadence
+  counted stored days, so the 09-16 → 10-08 cycle really spanned 16.
+- **Stored `Price` is the adjusted close as of the day it was stored.** A
+  later dividend or split restates earlier adjusted prices, so comparing
+  stored prices across such an event (as `decision_journal.batch_review`
+  does) is approximate.
 
-**One-time setup (~5 minutes):**
+## Decisions made while implementing
 
-1. Create a new GitHub repo (public or private — private is fine, this
-   doesn't need to be public).
-2. Push everything in this folder to it, including the `.github/workflows/`
-   folder — that's what GitHub reads to know to run this on a schedule.
-3. That's it. No secrets or tokens to add — the workflow's built-in
-   permission to commit back to the repo is enough.
-
-**What happens after that:**
-
-- Every weekday at 21:30 UTC (~30-90 min after the US close, depending on
-  daylight saving), GitHub spins up a fresh runner, installs dependencies,
-  runs `run_daily.py`, and commits the new day's rows in `data/` back to
-  the repo automatically.
-- You can also trigger a run manually any time from the repo's **Actions**
-  tab → "Daily Stock & Sector Scoring" → **Run workflow** — useful for the
-  first run, or to backfill a missed day.
-- Your historical data lives in the repo's `data/` folder and grows by
-  itself, day after day, with zero action from you.
-
-**To view the dashboard:** since the data now lives in your GitHub repo,
-point the Colab notebook at it instead of Drive — clone the repo in a Colab
-cell (`!git clone https://github.com/<you>/<repo>.git`) and set
-`STOCK_DASH_DATA_DIR` to the cloned repo's `data/` folder, then run the
-dashboard-view cells as before. Or, on a machine with Python installed,
-`git pull` and run `streamlit run dashboard.py` for the full UI.
-
-**Adjusting the schedule:** edit the `cron:` line in
-`.github/workflows/daily.yml` — `cron` syntax is `minute hour day month weekday`,
-always in UTC.
-
-
-
-This was built and smoke-tested with synthetic price data, because this
-sandbox's network allowlist doesn't include Yahoo Finance's API domains.
-`data_fetch.py` itself is untouched by that — it'll pull real data the
-first time you run it somewhere with normal internet access. Every other
-module (features, scoring, storage, dashboard) has been exercised
-end-to-end against a synthetic universe and works as written.
-
-## Decisions made while implementing (beyond what the handoff doc fixed)
-
-- **Decision Journal Outcome-field sequencing** (handoff doc flagged this
-  as needing an explicit choice): resolved as **Phase 3 batch review**,
-  not a Phase 2 daily task. See the docstring at the top of
-  `decision_journal.py` for the reasoning — short version: an outcome
-  usually isn't knowable same-day, and the forward-return data needed to
-  compute it is already accumulating automatically in the historical
-  store, so there's no reason to make Phase 2 heavier than "log the
-  decision."
+- **Decision Journal Outcome-field sequencing:** resolved as a **Phase 3
+  batch review**, not a Phase 2 daily task. See the docstring at the top of
+  `decision_journal.py`.
 - **MomentumModel feature weights** are a reasonable starting composite
-  consistent with the project's momentum/relative-strength framing, not
-  a transcription of AION's exact internal weights (those weren't
-  included in this handoff doc). If the AION reverse-engineering report
-  has more precise validated weights, they drop into
-  `FEATURE_WEIGHTS` in `momentum_model.py` — nothing else needs to change.
-- **Starter universe** (`config.py`) is ~110 liquid large-caps across 11
-  sectors — enough to make every dashboard view meaningful without
-  pretending to be a full market census. Expand it freely.
+  consistent with the project's momentum/relative-strength framing, not a
+  transcription of AION's exact internal weights. More precise validated
+  weights drop into `FEATURE_WEIGHTS` in `momentum_model.py`.
+- **Universe** (`config.py`) is ~110 liquid large-caps across 11 sectors —
+  enough to make every view meaningful without pretending to be a full
+  market census. Expand it freely.
 
 ## Next steps (per the handoff doc)
 
-1. Run `python run_daily.py` somewhere with real network access to start
-   accumulating real history.
-2. Use the dashboard every trading day for two weeks (Phase 2) — no new
+1. Use the dashboard every trading day for two weeks (Phase 2) — no new
    features unless something is actually broken.
-3. Use `decision_journal.log_decision(...)` daily during Phase 2.
-4. At the two-week mark, move to Phase 3: run
+2. Log each decision from the **Log a Decision** tab (or
+   `decision_journal.log_decision(...)`).
+3. At the two-week mark, move to Phase 3: run
    `decision_journal.batch_review()` to propose Outcomes, then let cited
    journal evidence (not vibes) drive whatever comes next.

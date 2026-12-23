@@ -32,7 +32,10 @@ def load_history() -> pd.DataFrame:
     csv = storage.CSV_MIRROR
     if not Path(csv).exists():
         return pd.DataFrame()
-    return pd.read_csv(csv, parse_dates=["Date"])
+    hist = pd.read_csv(csv)
+    # Older rows of the mirror used a second date format; accept both.
+    hist["Date"] = pd.to_datetime(hist["Date"], format="mixed").dt.normalize()
+    return hist
 
 # ── GitHub-backed journal ─────────────────────────────────────────────────────
 
@@ -47,7 +50,15 @@ def _gh_api_url():
     return f"https://api.github.com/repos/{st.secrets['GITHUB_REPO']}/contents/{JOURNAL_PATH_IN_REPO}"
 
 def journal_configured() -> bool:
-    return "GITHUB_TOKEN" in st.secrets and "GITHUB_REPO" in st.secrets
+    # With no secrets.toml at all (e.g. a local run) st.secrets raises on
+    # access instead of behaving like an empty mapping, so probe first.
+    try:
+        probe = getattr(st.secrets, "load_if_toml_exists", None)
+        if probe is not None and not probe():
+            return False
+        return "GITHUB_TOKEN" in st.secrets and "GITHUB_REPO" in st.secrets
+    except Exception:
+        return False
 
 def append_journal_entry(entry: dict) -> None:
     branch = st.secrets.get("GITHUB_BRANCH", "main")
@@ -137,6 +148,14 @@ def main():
 
         st.bar_chart(sector_table.set_index("Sector")["AvgGlobalScore"].astype(float))
 
+        st.markdown("**Sector score trend**")
+        highlight = st.selectbox("Highlight sector", list(sector_table["Sector"]), key="trend_sector")
+        trend = (
+            hist.groupby(["Date", "Sector"])["GlobalScore"].mean().unstack("Sector")[highlight]
+            .rename(f"{highlight} average GlobalScore")
+        )
+        st.line_chart(trend)
+
     # ── Global Rankings ───────────────────────────────────────────────────────
     with tab_global:
         st.subheader("Global Stock Rankings")
@@ -179,6 +198,11 @@ def main():
         st.subheader("Prospective Paper Portfolio")
         paper = paper_trading.dashboard_payload(storage.DATA_DIR)
         st.warning(paper["disclaimer"])
+        if paper.get("needs_rebuild"):
+            st.warning(
+                "These figures predate an accounting fix. The ledger is rebuilt "
+                "automatically on the next daily run."
+            )
         st.caption(paper["rules"])
         latest = paper.get("latest") or {}
         cols = st.columns(4)
@@ -193,6 +217,12 @@ def main():
                 f"Top: {', '.join(pending['top'])}. "
                 f"Bottom: {', '.join(pending['bottom'])}."
             )
+        equity = paper.get("equity") or {}
+        if equity.get("dates"):
+            st.line_chart(pd.DataFrame(
+                {"Top 5": equity["top5"], "Long-short": equity["long_short"], "SPY": equity["spy"]},
+                index=pd.to_datetime(equity["dates"]),
+            ))
         if paper["ledger_rows"]:
             paper_frame = pd.DataFrame(paper["ledger_rows"], columns=paper["ledger_cols"])
             html_table(paper_frame)

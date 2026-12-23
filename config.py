@@ -24,6 +24,12 @@ SECTOR_ETFS = {
     "Communication Services": "XLC",
 }
 
+# Data-quality guard: a ticker with no bar on the run date (delisted, halted,
+# renamed) is skipped and reported instead of being scored on stale data. If
+# more than this many universe tickers are missing, the fetch is treated as
+# broken and the run fails before anything is stored.
+MAX_MISSING_TICKERS = 5
+
 # Starter universe: ticker -> sector.
 # Picked as a liquid, recognizable cross-section of each sector so Phase 1
 # has something real to look at. Add/remove tickers freely -- nothing else
@@ -38,8 +44,11 @@ SECTOR_TICKERS = {
     "Industrials": ["CAT", "RTX", "HON", "UNP", "BA", "GE", "LMT", "DE", "UPS", "ETN"],
     "Materials": ["LIN", "SHW", "FCX", "NEM", "APD", "ECL", "NUE", "DOW", "PPG", "VMC"],
     "Utilities": ["NEE", "DUK", "SO", "D", "AEP", "EXC", "SRE", "XEL", "ED", "WEC"],
-    "Real Estate": ["PLD", "AMT", "EQIX", "SPG", "PSA", "O", "WELL", "DLR", "AVB", "EQR"],
-    "Communication Services": ["GOOGL", "META", "NFLX", "DIS", "TMUS", "CMCSA", "VZ", "T", "EA", "WBD"],
+    # 2026-12: AVB, EQR, EA and WBD stopped trading (prices frozen from Aug-Oct
+    # 2026) and were replaced by CBRE, CCI, TTWO and LYV. Their old rows stay in
+    # the append-only history; see "Known data caveats" in the README.
+    "Real Estate": ["PLD", "AMT", "EQIX", "SPG", "PSA", "O", "WELL", "DLR", "CBRE", "CCI"],
+    "Communication Services": ["GOOGL", "META", "NFLX", "DIS", "TMUS", "CMCSA", "VZ", "T", "TTWO", "LYV"],
 }
 
 

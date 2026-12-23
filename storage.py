@@ -45,6 +45,7 @@ def _ensure_schema(df: pd.DataFrame) -> pd.DataFrame:
     df = df.copy()
     if "CorporateActionNote" not in df.columns:
         df["CorporateActionNote"] = pd.NA  # nullable text field, per handoff doc
+    df["CorporateActionNote"] = df["CorporateActionNote"].astype("string")
     missing = [c for c in SCHEMA_COLUMNS if c not in df.columns]
     if missing:
         raise ValueError(f"Cannot store rows missing required schema columns: {missing}")
@@ -105,19 +106,44 @@ def overwrite_date(scored: pd.DataFrame, date) -> int:
     if PARQUET_DIR.exists():
         shutil.rmtree(PARQUET_DIR)
     combined.to_parquet(PARQUET_DIR, partition_cols=["Date"], index=False)
-    combined.sort_values(["Date", "Ticker"]).to_csv(CSV_MIRROR, index=False)
+    _write_csv_mirror(combined)
     log.info("Overwrote %d rows for date %s", len(df), date.date())
     return len(df)
+
+
+def _write_csv_mirror(df: pd.DataFrame) -> None:
+    """Write the mirror in one canonical form: ISO dates, sorted by Date/Ticker."""
+    out = df.copy()
+    out["Date"] = pd.to_datetime(out["Date"], format="mixed").dt.normalize()
+    out = out.drop_duplicates(subset=["Date", "Ticker"], keep="last")
+    out = out.sort_values(["Date", "Ticker"])[SCHEMA_COLUMNS]
+    temp = CSV_MIRROR.with_suffix(".csv.tmp")
+    out.to_csv(temp, index=False, date_format="%Y-%m-%d")
+    os.replace(temp, CSV_MIRROR)
 
 
 def _append_csv_mirror(df: pd.DataFrame) -> None:
     if CSV_MIRROR.exists():
         existing = pd.read_csv(CSV_MIRROR)
-        combined = pd.concat([existing, df], ignore_index=True)
-        combined = combined.drop_duplicates(subset=["Date", "Ticker"], keep="last")
-        combined.to_csv(CSV_MIRROR, index=False)
-    else:
-        df.to_csv(CSV_MIRROR, index=False)
+        df = pd.concat([existing, df.astype(object)], ignore_index=True)
+    _write_csv_mirror(df)
+
+
+def _dataset_schema():
+    """One schema for every partition.
+
+    CorporateActionNote is all-null on most days, and Parquet stores an
+    all-null column as type "null". Without an explicit schema, a later day
+    that does carry a note cannot be read back alongside the earlier ones.
+    """
+    import pyarrow as pa
+    import pyarrow.dataset as ds
+
+    schema = ds.dataset(PARQUET_DIR, format="parquet", partitioning="hive").schema
+    index = schema.get_field_index("CorporateActionNote")
+    if index >= 0:
+        schema = schema.set(index, pa.field("CorporateActionNote", pa.string()))
+    return schema
 
 
 def read_history(columns: list[str] | None = None, tickers: list[str] | None = None,
@@ -142,6 +168,7 @@ def read_history(columns: list[str] | None = None, tickers: list[str] | None = N
         PARQUET_DIR,
         columns=read_columns,
         filters=filters or None,
+        schema=_dataset_schema(),
     )
     if "Date" in df.columns:
         df["Date"] = pd.to_datetime(df["Date"], format="mixed").dt.normalize()
@@ -158,9 +185,15 @@ def read_history(columns: list[str] | None = None, tickers: list[str] | None = N
     return df.sort_values(sort_cols).reset_index(drop=True)
 
 
-def latest_date() -> pd.Timestamp | None:
+def stored_dates() -> list[pd.Timestamp]:
+    """Every date that already has rows in the store, oldest first."""
     hist = read_history(columns=["Date"])
-    return hist["Date"].max() if not hist.empty else None
+    return sorted(hist["Date"].unique()) if not hist.empty else []
+
+
+def latest_date() -> pd.Timestamp | None:
+    dates = stored_dates()
+    return dates[-1] if dates else None
 
 
 def flag_corporate_action(date, ticker: str, note: str) -> None:
