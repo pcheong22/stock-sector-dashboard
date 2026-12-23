@@ -9,12 +9,25 @@ signals, next-close executions, costs, and daily marked-to-market equity for:
 
 The rules are frozen at a 10-trading-day signal cadence and 10 bps one-way
 costs. State is append-only CSV plus a small JSON checkpoint in ``data/``.
+
+Accounting notes
+----------------
+* Each day's return is measured from the previous processed date's close to
+  the run date's close, both read from the *same* price fetch. That keeps the
+  two prices on one adjustment basis, so dividends are counted and nothing is
+  compounded twice. (State version 1 measured every day against the price at
+  the last rebalance and then compounded that daily, which overstated every
+  move. ``rebuild`` replays the recorded signals with correct prices, and a
+  version-1 checkpoint is migrated that way automatically.)
+* The 10-day cadence counts real trading days from the benchmark's calendar,
+  so a missed run cannot stretch a holding period.
 """
 
 from __future__ import annotations
 
 import csv
 import json
+import logging
 import os
 from pathlib import Path
 from typing import Iterable
@@ -28,7 +41,10 @@ HORIZON_TRADING_DAYS = 10
 TOP_N = 5
 COST_BPS = 10
 COST_RATE = COST_BPS / 10_000
-STATE_VERSION = 1
+STATE_VERSION = 2
+MIGRATABLE_STATE_VERSIONS = {1}
+
+log = logging.getLogger("paper_trading")
 
 STATE_FILE = "paper_trading_state.json"
 SIGNALS_FILE = "paper_trading_signals.csv"
@@ -80,12 +96,22 @@ def _load_state(path: Path) -> dict:
     if not path.exists():
         return _default_state()
     state = json.loads(path.read_text(encoding="utf-8"))
-    if state.get("version") != STATE_VERSION:
+    if state.get("version") not in {STATE_VERSION} | MIGRATABLE_STATE_VERSIONS:
         raise ValueError(
             f"Unsupported paper-trading state version {state.get('version')}; "
             f"expected {STATE_VERSION}."
         )
     return state
+
+
+def load_state(data_dir: Path) -> dict:
+    """The current checkpoint (a fresh default when none exists yet)."""
+    return _load_state(_paths(Path(data_dir))["state"])
+
+
+def checkpoint_date(data_dir: Path) -> str | None:
+    """Last date the ledger has processed, as YYYY-MM-DD."""
+    return load_state(data_dir)["last_processed_date"]
 
 
 def _atomic_write_json(path: Path, payload: dict) -> None:
@@ -181,16 +207,38 @@ def _mark_signal_executed(path: Path, signal_date: str, execution_date: str) -> 
     _write_csv(path, frame, SIGNAL_COLUMNS)
 
 
-def _close_map(price_history: pd.DataFrame, run_date: str) -> dict[str, float]:
+def _close_table(price_history: pd.DataFrame | None) -> pd.DataFrame | None:
+    """Date x symbol table of valid closes for the benchmark and sector ETFs."""
+    if price_history is None:
+        return None
     required = {"Date", "Ticker", "Close"}
     missing = sorted(required - set(price_history.columns))
     if missing:
         raise ValueError(f"Price history is missing columns: {missing}")
-    prices = price_history.copy()
+    symbols = set(SECTOR_ETFS.values()) | {MARKET_BENCHMARK}
+    prices = price_history.loc[price_history["Ticker"].isin(symbols), ["Date", "Ticker", "Close"]].copy()
     prices["Date"] = pd.to_datetime(prices["Date"], format="mixed").dt.normalize()
-    day = prices[prices["Date"] == pd.Timestamp(run_date)]
-    closes = day.drop_duplicates("Ticker", keep="last").set_index("Ticker")["Close"].to_dict()
-    return {ticker: float(value) for ticker, value in closes.items() if pd.notna(value)}
+    prices = prices[prices["Close"].notna() & (prices["Close"] > 0)]
+    prices = prices.drop_duplicates(["Date", "Ticker"], keep="last")
+    return prices.pivot(index="Date", columns="Ticker", values="Close").sort_index()
+
+
+def _closes_on(table: pd.DataFrame | None, date: str | None) -> dict[str, float]:
+    if table is None or date is None or pd.Timestamp(date) not in table.index:
+        return {}
+    row = table.loc[pd.Timestamp(date)].dropna()
+    return {ticker: float(value) for ticker, value in row.items()}
+
+
+def _trading_days_between(table: pd.DataFrame | None, previous: str, current: str) -> int:
+    """Benchmark trading days in (previous, current]; 1 when it cannot be known."""
+    if table is None or MARKET_BENCHMARK not in table.columns:
+        return 1
+    calendar = table.index[table[MARKET_BENCHMARK].notna()]
+    if pd.Timestamp(previous) not in calendar:
+        return 1
+    elapsed = int(((calendar > pd.Timestamp(previous)) & (calendar <= pd.Timestamp(current))).sum())
+    return max(elapsed, 1)
 
 
 def _required_symbols(sectors: Iterable[str]) -> list[str]:
@@ -220,9 +268,111 @@ def _turnover(previous: list[str], current: list[str]) -> float:
     return 1 - overlap / TOP_N
 
 
-def _current_prices(closes: dict[str, float], top: list[str], bottom: list[str]) -> dict[str, float]:
-    symbols = set(_required_symbols(top + bottom)) | {MARKET_BENCHMARK}
-    return {symbol: closes[symbol] for symbol in sorted(symbols)}
+def _ledger_row(state: dict, run_date: str, returns: tuple[float, float, float], events: list[str]) -> dict:
+    top_daily, long_short_daily, spy_daily = returns
+    return {
+        "Date": run_date,
+        "Top5Equity": state["top5_equity"],
+        "LongShortEquity": state["long_short_equity"],
+        "SPYEquity": state["spy_equity"],
+        "Top5DailyReturn": top_daily,
+        "LongShortDailyReturn": long_short_daily,
+        "SPYDailyReturn": spy_daily,
+        "TopSectors": " | ".join(state["active_top"]),
+        "BottomSectors": " | ".join(state["active_bottom"]),
+        "PendingSignalDate": state["pending_signal"]["signal_date"] if state["pending_signal"] else "",
+        "Event": "; ".join(events) if events else "No change",
+    }
+
+
+def _advance(state: dict, run_date: str, table: pd.DataFrame | None, new_signal,
+             can_execute: bool = True, backfilled: bool = False) -> dict:
+    """Move `state` forward to `run_date` in place and describe what happened.
+
+    `new_signal(due)` returns the signal to open on this date, or None. The
+    caller persists the returned ledger row / order / signal.
+    """
+    previous = state["last_processed_date"]
+    closes = _closes_on(table, run_date)
+    events: list[str] = []
+    top_daily = long_short_daily = spy_daily = 0.0
+    order = None
+    executed_signal = None
+
+    if previous is not None:
+        state["trading_days_since_signal"] += _trading_days_between(table, previous, run_date)
+
+    if state["active_top"]:
+        if not closes:
+            raise ValueError("Price history is required to mark active paper positions.")
+        _validate_closes(closes, state["active_top"] + state["active_bottom"])
+        # Prefer the previous close from this same fetch (one adjustment basis);
+        # the checkpointed prices are only a fallback.
+        reference = {**state["last_prices"], **_closes_on(table, previous)}
+        top_daily = _mean_return(state["active_top"], reference, closes)
+        bottom_daily = _mean_return(state["active_bottom"], reference, closes)
+        long_short_daily = top_daily - bottom_daily
+        old_spy = reference.get(MARKET_BENCHMARK)
+        if not old_spy or old_spy <= 0:
+            raise ValueError(f"Cannot mark {MARKET_BENCHMARK}: missing previous close.")
+        spy_daily = closes[MARKET_BENCHMARK] / old_spy - 1
+        state["top5_equity"] *= 1 + top_daily
+        state["long_short_equity"] *= 1 + long_short_daily
+        state["spy_equity"] *= 1 + spy_daily
+        events.append("Marked to market")
+
+    pending = state["pending_signal"]
+    if pending and run_date > pending["signal_date"]:
+        if not can_execute or not closes:
+            raise ValueError("Next-close prices are required to execute the pending signal.")
+        _validate_closes(closes, pending["top"] + pending["bottom"])
+        top_turnover = _turnover(state["active_top"], pending["top"])
+        bottom_turnover = _turnover(state["active_bottom"], pending["bottom"])
+        top_cost = COST_RATE * top_turnover
+        long_short_cost = COST_RATE * (top_turnover + bottom_turnover)
+        state["top5_equity"] *= 1 - top_cost
+        state["long_short_equity"] *= 1 - long_short_cost
+        state["active_top"] = pending["top"]
+        state["active_bottom"] = pending["bottom"]
+        order = {
+            "ExecutionDate": run_date,
+            "SignalDate": pending["signal_date"],
+            "HorizonTradingDays": HORIZON_TRADING_DAYS,
+            "CostBps": COST_BPS,
+            "TopTurnover": top_turnover,
+            "BottomTurnover": bottom_turnover,
+            "TopSectors": " | ".join(pending["top"]),
+            "BottomSectors": " | ".join(pending["bottom"]),
+            "Top5Cost": top_cost,
+            "LongShortCost": long_short_cost,
+            "LiveOrder": "NO — PAPER ONLY",
+        }
+        executed_signal = pending["signal_date"]
+        state["pending_signal"] = None
+        events.append("Paper rebalance executed")
+
+    signal_due = state["last_signal_date"] is None or (
+        state["trading_days_since_signal"] >= HORIZON_TRADING_DAYS
+        and state["pending_signal"] is None
+    )
+    created = new_signal(signal_due)
+    if created:
+        state["pending_signal"] = created
+        state["last_signal_date"] = run_date
+        state["trading_days_since_signal"] = 0
+        events.append("Signal created for next close")
+
+    if backfilled:
+        events.append("Backfilled")
+    if closes:
+        state["last_prices"] = {symbol: closes[symbol] for symbol in sorted(closes)}
+    state["last_processed_date"] = run_date
+    return {
+        "ledger": _ledger_row(state, run_date, (top_daily, long_short_daily, spy_daily), events),
+        "order": order,
+        "executed_signal": executed_signal,
+        "created_signal": created,
+    }
 
 
 def initialize_from_history(history: pd.DataFrame, data_dir: Path) -> dict:
@@ -244,6 +394,7 @@ def update(
     price_history: pd.DataFrame | None,
     data_dir: Path,
     initialize_only: bool = False,
+    backfilled: bool = False,
 ) -> dict:
     """Advance the paper ledger by one newly stored dashboard date."""
     if scored.empty:
@@ -256,97 +407,105 @@ def update(
     paths = _paths(data_dir)
     state = _load_state(paths["state"])
 
+    if state["version"] in MIGRATABLE_STATE_VERSIONS and state["last_processed_date"]:
+        if price_history is None:
+            raise ValueError("Price history is required to migrate the paper ledger.")
+        log.warning(
+            "Paper ledger checkpoint is version %s; rebuilding it from the recorded signals.",
+            state["version"],
+        )
+        state = rebuild(price_history, data_dir)
+    state["version"] = STATE_VERSION
+
     if state["last_processed_date"]:
         if run_date < state["last_processed_date"]:
             raise ValueError("Paper ledger cannot process a date older than its checkpoint.")
         if run_date == state["last_processed_date"]:
             return state
 
-    events = []
-    top_daily = 0.0
-    long_short_daily = 0.0
-    spy_daily = 0.0
-    is_first_date = state["last_processed_date"] is None
-    if not is_first_date:
-        state["trading_days_since_signal"] += 1
-
-    closes = None
-    if state["active_top"] or state["pending_signal"]:
-        if price_history is not None:
-            closes = _close_map(price_history, run_date)
-
-    if state["active_top"]:
-        if closes is None:
-            raise ValueError("Price history is required to mark active paper positions.")
-        _validate_closes(closes, state["active_top"] + state["active_bottom"])
-        top_daily = _mean_return(state["active_top"], state["last_prices"], closes)
-        bottom_daily = _mean_return(state["active_bottom"], state["last_prices"], closes)
-        long_short_daily = top_daily - bottom_daily
-        old_spy = state["last_prices"].get(MARKET_BENCHMARK)
-        spy_daily = closes[MARKET_BENCHMARK] / old_spy - 1
-        state["top5_equity"] *= 1 + top_daily
-        state["long_short_equity"] *= 1 + long_short_daily
-        state["spy_equity"] *= 1 + spy_daily
-        events.append("Marked to market")
-
-    pending = state["pending_signal"]
-    if pending and run_date > pending["signal_date"]:
-        if initialize_only or closes is None:
-            raise ValueError("Next-close prices are required to execute the pending signal.")
-        _validate_closes(closes, pending["top"] + pending["bottom"])
-        top_turnover = _turnover(state["active_top"], pending["top"])
-        bottom_turnover = _turnover(state["active_bottom"], pending["bottom"])
-        top_cost = COST_RATE * top_turnover
-        long_short_cost = COST_RATE * (top_turnover + bottom_turnover)
-        state["top5_equity"] *= 1 - top_cost
-        state["long_short_equity"] *= 1 - long_short_cost
-        state["active_top"] = pending["top"]
-        state["active_bottom"] = pending["bottom"]
-        state["last_prices"] = _current_prices(closes, state["active_top"], state["active_bottom"])
-        _append_unique(paths["orders"], ORDER_COLUMNS, {
-            "ExecutionDate": run_date,
-            "SignalDate": pending["signal_date"],
-            "HorizonTradingDays": HORIZON_TRADING_DAYS,
-            "CostBps": COST_BPS,
-            "TopTurnover": top_turnover,
-            "BottomTurnover": bottom_turnover,
-            "TopSectors": " | ".join(pending["top"]),
-            "BottomSectors": " | ".join(pending["bottom"]),
-            "Top5Cost": top_cost,
-            "LongShortCost": long_short_cost,
-            "LiveOrder": "NO — PAPER ONLY",
-        }, keys=["ExecutionDate", "SignalDate"])
-        _mark_signal_executed(paths["signals"], pending["signal_date"], run_date)
-        state["pending_signal"] = None
-        events.append("Paper rebalance executed")
-
-    signal_due = state["last_signal_date"] is None or (
-        state["trading_days_since_signal"] >= HORIZON_TRADING_DAYS
-        and state["pending_signal"] is None
+    table = _close_table(price_history)
+    result = _advance(
+        state, run_date, table,
+        new_signal=lambda due: _signal(run_date, scored) if due else None,
+        can_execute=not initialize_only,
+        backfilled=backfilled,
     )
-    if signal_due:
-        new_signal = _signal(run_date, scored)
-        state["pending_signal"] = new_signal
-        state["last_signal_date"] = run_date
-        state["trading_days_since_signal"] = 0
-        _append_unique(paths["signals"], SIGNAL_COLUMNS, _signal_row(new_signal), keys=["SignalDate"])
-        events.append("Signal created for next close")
 
-    state["last_processed_date"] = run_date
-    _append_unique(paths["ledger"], LEDGER_COLUMNS, {
-        "Date": run_date,
-        "Top5Equity": state["top5_equity"],
-        "LongShortEquity": state["long_short_equity"],
-        "SPYEquity": state["spy_equity"],
-        "Top5DailyReturn": top_daily,
-        "LongShortDailyReturn": long_short_daily,
-        "SPYDailyReturn": spy_daily,
-        "TopSectors": " | ".join(state["active_top"]),
-        "BottomSectors": " | ".join(state["active_bottom"]),
-        "PendingSignalDate": state["pending_signal"]["signal_date"] if state["pending_signal"] else "",
-        "Event": "; ".join(events) if events else "No change",
-    }, keys=["Date"])
+    if result["order"]:
+        _append_unique(paths["orders"], ORDER_COLUMNS, result["order"], keys=["ExecutionDate", "SignalDate"])
+        _mark_signal_executed(paths["signals"], result["executed_signal"], run_date)
+    if result["created_signal"]:
+        _append_unique(paths["signals"], SIGNAL_COLUMNS, _signal_row(result["created_signal"]), keys=["SignalDate"])
+    _append_unique(paths["ledger"], LEDGER_COLUMNS, result["ledger"], keys=["Date"])
     _atomic_write_json(paths["state"], state)
+    return state
+
+
+def rebuild(price_history: pd.DataFrame, data_dir: Path, through: str | None = None) -> dict:
+    """Replay the recorded signals against `price_history` and rewrite the ledger.
+
+    The signals file is the fixed input: which sectors were chosen on which
+    date is kept exactly as it was recorded at the time. Only the accounting
+    (daily returns, costs, equity) is recomputed, for every benchmark trading
+    day from the first signal through `through` (default: the checkpoint's
+    last processed date). Rewrites the ledger, orders and checkpoint, and
+    refreshes each signal's status.
+    """
+    data_dir = Path(data_dir)
+    paths = _paths(data_dir)
+    signals = _read_csv(paths["signals"], SIGNAL_COLUMNS)
+    if signals.empty:
+        raise ValueError("Cannot rebuild the paper ledger: no recorded signals.")
+    if signals["SignalDate"].duplicated().any():
+        raise ValueError("Cannot rebuild the paper ledger: duplicate signal dates.")
+    recorded = {
+        row.SignalDate: {
+            "signal_date": row.SignalDate,
+            "top": row.TopSectors.split(" | "),
+            "bottom": row.BottomSectors.split(" | "),
+            "model_version": row.ModelVersion,
+        }
+        for row in signals.itertuples(index=False)
+    }
+    first = min(recorded)
+    if through is None:
+        through = _load_state(paths["state"])["last_processed_date"]
+
+    table = _close_table(price_history)
+    if table is None or MARKET_BENCHMARK not in table.columns:
+        raise ValueError("Cannot rebuild the paper ledger without benchmark prices.")
+    calendar = [_date_string(d) for d in table.index[table[MARKET_BENCHMARK].notna()]]
+    if through is None:
+        through = calendar[-1]
+    dates = [d for d in calendar if first <= d <= through]
+    absent = sorted(set(recorded) - set(dates))
+    if not dates or dates[0] != first or absent:
+        raise ValueError(
+            f"Price history does not cover every recorded signal date ({first} to {through}); "
+            f"not covered: {absent or [first]}"
+        )
+
+    state = _default_state()
+    ledger_rows, order_rows, executed = [], [], {}
+    for run_date in dates:
+        result = _advance(state, run_date, table, new_signal=lambda due, d=run_date: recorded.get(d))
+        ledger_rows.append(result["ledger"])
+        if result["order"]:
+            order_rows.append(result["order"])
+            executed[result["executed_signal"]] = run_date
+
+    signals["Status"] = signals["SignalDate"].map(lambda d: "Executed" if d in executed else "Pending")
+    signals["ExecutedDate"] = signals["SignalDate"].map(lambda d: executed.get(d, ""))
+    _write_csv(paths["signals"], signals, SIGNAL_COLUMNS)
+    _write_csv(paths["orders"], pd.DataFrame(order_rows, columns=ORDER_COLUMNS), ORDER_COLUMNS)
+    _write_csv(paths["ledger"], pd.DataFrame(ledger_rows, columns=LEDGER_COLUMNS), LEDGER_COLUMNS)
+    _atomic_write_json(paths["state"], state)
+    log.info(
+        "Rebuilt paper ledger: %d trading days, %d rebalances, %s to %s; "
+        "Top 5 %.4f, long-short %.4f, SPY %.4f.",
+        len(ledger_rows), len(order_rows), dates[0], dates[-1],
+        state["top5_equity"], state["long_short_equity"], state["spy_equity"],
+    )
     return state
 
 
@@ -361,13 +520,16 @@ def dashboard_payload(data_dir: Path) -> dict:
             "rules": f"Top/Bottom {TOP_N}; {HORIZON_TRADING_DAYS}-day signals; next-close entry; {COST_BPS} bps one-way.",
             "pending": None,
             "latest": None,
+            "equity": {"dates": [], "top5": [], "long_short": [], "spy": []},
+            "rebalances": [],
+            "needs_rebuild": False,
             "ledger_cols": [],
             "ledger_rows": [],
         }
     state = _load_state(paths["state"])
     ledger = _read_csv(paths["ledger"], LEDGER_COLUMNS)
     rows = []
-    for row in ledger.tail(60).iloc[::-1].itertuples(index=False):
+    for row in ledger.iloc[::-1].itertuples(index=False):
         rows.append([
             row.Date,
             float(row.Top5Equity),
@@ -376,7 +538,16 @@ def dashboard_payload(data_dir: Path) -> dict:
             row.Event,
         ])
     pending = state["pending_signal"]
+    orders = _read_csv(paths["orders"], ORDER_COLUMNS)
     return {
+        "equity": {
+            "dates": ledger["Date"].tolist(),
+            "top5": ledger["Top5Equity"].astype(float).tolist(),
+            "long_short": ledger["LongShortEquity"].astype(float).tolist(),
+            "spy": ledger["SPYEquity"].astype(float).tolist(),
+        },
+        "rebalances": orders["ExecutionDate"].tolist(),
+        "needs_rebuild": state["version"] in MIGRATABLE_STATE_VERSIONS,
         "status": "Pending first execution" if not state["active_top"] else "Active",
         "disclaimer": "Paper research only. No broker connection and no live orders.",
         "rules": f"Top/Bottom {TOP_N}; {HORIZON_TRADING_DAYS}-day signals; next-close entry; {COST_BPS} bps one-way.",

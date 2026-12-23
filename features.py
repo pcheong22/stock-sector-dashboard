@@ -12,7 +12,7 @@ phase:
 
 Input: long-format price history (Date, Ticker, Open, High, Low, Close, Volume)
        as returned by data_fetch.fetch_price_history().
-Output: one row per (Date, Ticker) for the *most recent* date available,
+Output: one row per (Date, Ticker) for one date (the most recent by default),
         with all engineered features as columns -- this is what gets fed
         into ScoringEngine implementations and stored alongside the score.
 
@@ -54,7 +54,7 @@ def _dist_from_high_low(close: pd.Series, window: int) -> tuple[float, float]:
 
 
 def _realized_vol(close: pd.Series, window: int = VOL_WINDOW) -> float:
-    rets = close.pct_change().dropna()
+    rets = close.pct_change(fill_method=None).dropna()
     if len(rets) < window:
         return np.nan
     return rets.iloc[-window:].std() * np.sqrt(252)
@@ -105,13 +105,25 @@ def _features_for_series(close: pd.Series) -> dict:
     return feats
 
 
-def build_features(price_history: pd.DataFrame) -> pd.DataFrame:
+def build_features(price_history: pd.DataFrame, as_of=None) -> pd.DataFrame:
     """
-    Compute the full feature set for every ticker, as of the most recent
-    date present in price_history. Returns one row per ticker.
+    Compute the full feature set for every ticker as of `as_of` (default:
+    the most recent date present in price_history). Returns one row per
+    ticker that actually traded on that date.
+
+    Only bars on or before `as_of` are used, so a past date can be rebuilt
+    without look-ahead. A ticker whose newest bar is older than `as_of`
+    (delisted, halted, renamed) is skipped rather than scored on a frozen
+    price -- data_fetch.check_price_history reports those.
     """
     sector_map = ticker_sector_map()
-    latest_date = price_history["Date"].max()
+    price_history = price_history.copy()
+    price_history["Date"] = pd.to_datetime(price_history["Date"]).dt.normalize()
+    price_history = price_history[price_history["Close"].notna()]
+    latest_date = (
+        price_history["Date"].max() if as_of is None else pd.Timestamp(as_of).normalize()
+    )
+    price_history = price_history[price_history["Date"] <= latest_date]
 
     # Pre-compute benchmark / sector ETF return series (same windows) so each
     # stock's relative-return features are simple subtractions.
@@ -132,8 +144,8 @@ def build_features(price_history: pd.DataFrame) -> pd.DataFrame:
             continue  # benchmark / sector ETFs are inputs, not scored rows
         g = g.sort_values("Date")
         close = g["Close"]
-        if close.empty:
-            continue
+        if close.empty or g["Date"].iloc[-1] != latest_date:
+            continue  # no bar on the run date: never score a stale price
 
         feats = _features_for_series(close)
         sector = sector_map[ticker]
@@ -152,7 +164,7 @@ def build_features(price_history: pd.DataFrame) -> pd.DataFrame:
             **feats,
         })
 
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows, columns=["Date", "Ticker", "Sector", "Price"] + FEATURE_COLUMNS)
 
 
 FEATURE_COLUMNS = [

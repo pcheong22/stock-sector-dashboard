@@ -1,4 +1,3 @@
-import base64
 import json
 from pathlib import Path
 import tempfile
@@ -14,9 +13,8 @@ import storage
 REPO_HISTORY = Path(__file__).resolve().parents[1] / "data" / "history.csv"
 
 
-def decode_payload(payload_b64):
-    raw = base64.b64decode(payload_b64).decode("utf-8")
-    return raw, json.loads(
+def strict_loads(raw):
+    return json.loads(
         raw,
         parse_constant=lambda token: (_ for _ in ()).throw(ValueError(token)),
     )
@@ -157,75 +155,105 @@ class RepositoryHistoryIntegrityTests(unittest.TestCase):
         )
 
 
-class PayloadRegressionTests(unittest.TestCase):
+class SiteDataRegressionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         with mock.patch.object(storage, "CSV_MIRROR", REPO_HISTORY):
-            cls.raw, cls.payload = decode_payload(generate_html.build_payload())
+            cls.payload, cls.days = generate_html.build_site_data()
 
-    def test_payload_is_strict_json_with_missing_values_as_null(self):
-        self.assertNotIn("NaN", self.raw)
-        self.assertNotIn("Infinity", self.raw)
+    def test_output_is_strict_json_with_missing_values_as_null(self):
+        raw = generate_html.to_json(self.days)
+        self.assertNotIn("NaN", raw)
+        self.assertNotIn("Infinity", raw)
+        self.assertEqual(strict_loads(raw), self.days)
+        self.assertEqual(strict_loads(generate_html.to_json(self.payload)), self.payload)
         self.assertTrue(
             any(
                 value is None
-                for day in self.payload["data"].values()
+                for day in self.days.values()
                 for rows in day["drill"].values()
                 for row in rows
                 for value in row
             )
         )
 
-    def test_every_date_has_consistent_complete_views(self):
+    def test_index_embeds_only_the_latest_date(self):
         payload = self.payload
         self.assertEqual(payload["latest"], payload["dates"][0])
-        self.assertEqual(payload["prior"], payload["dates"][1])
-        self.assertEqual(set(payload["dates"]), set(payload["data"]))
+        self.assertEqual(payload["dates"], sorted(self.days, reverse=True))
+        self.assertEqual(list(payload["data"]), [payload["latest"]])
+        self.assertEqual(payload["data"][payload["latest"]], self.days[payload["latest"]])
 
-        for index, date_str in enumerate(payload["dates"]):
+    def test_every_date_has_consistent_complete_views(self):
+        dates = self.payload["dates"]
+        for index, date_str in enumerate(dates):
             with self.subTest(date=date_str):
-                day = payload["data"][date_str]
+                day = self.days[date_str]
                 global_count = len(day["global_rows"])
                 drill_count = sum(len(rows) for rows in day["drill"].values())
                 self.assertGreater(global_count, 0)
                 self.assertEqual(global_count, drill_count)
                 self.assertEqual(len(day["sector_rows"]), len(day["drill"]))
-                self.assertTrue(
-                    all(
-                        len(row) == len(day["global_cols"])
-                        for row in day["global_rows"]
-                    )
-                )
-                self.assertTrue(
-                    all(
-                        len(row) == len(day["sector_cols"])
-                        for row in day["sector_rows"]
-                    )
-                )
-                self.assertTrue(
-                    all(
-                        len(row) == len(day["drill_cols"])
-                        for rows in day["drill"].values()
-                        for row in rows
-                    )
-                )
-                has_change = "ScoreChange" in day["sector_cols"]
-                self.assertEqual(has_change, index < len(payload["dates"]) - 1)
+                for cols, rows in (
+                    (day["global_cols"], day["global_rows"]),
+                    (day["sector_cols"], day["sector_rows"]),
+                    (day["drill_cols"], [r for rows in day["drill"].values() for r in rows]),
+                ):
+                    self.assertTrue(all(len(row) == len(cols) for row in rows))
+                has_prior = index < len(dates) - 1
+                self.assertEqual("ScoreChange" in day["sector_cols"], has_prior)
+                self.assertEqual(day["prior"], dates[index + 1] if has_prior else None)
 
-    def test_generated_html_embeds_the_exact_strict_payload(self):
+    def test_rank_changes_net_to_zero_and_match_the_prior_date(self):
+        latest = self.days[self.payload["latest"]]
+        prior = self.days[latest["prior"]]
+        ticker, change = latest["global_cols"].index("Ticker"), latest["global_cols"].index("RankChange")
+        prior_rank = {row[ticker]: rank for rank, row in enumerate(prior["global_rows"], start=1)}
+        for rank, row in enumerate(latest["global_rows"], start=1):
+            if row[ticker] in prior_rank:
+                self.assertEqual(row[change], prior_rank[row[ticker]] - rank)
+            else:
+                self.assertIsNone(row[change])
+        sector_change = latest["sector_cols"].index("RankChange")
+        self.assertEqual(sum(row[sector_change] for row in latest["sector_rows"]), 0)
+
+    def test_trend_series_cover_every_date_and_match_the_day_views(self):
+        trends = self.payload["trends"]
+        self.assertEqual(trends["dates"], sorted(self.days))
+        for sector, values in trends["scores"].items():
+            self.assertEqual(len(values), len(trends["dates"]), sector)
+        latest = self.days[self.payload["latest"]]
+        name, score = latest["sector_cols"].index("Sector"), latest["sector_cols"].index("AvgGlobalScore")
+        for rank, row in enumerate(latest["sector_rows"], start=1):
+            self.assertAlmostEqual(trends["scores"][row[name]][-1], row[score], delta=0.06)
+            self.assertEqual(trends["ranks"][row[name]][-1], rank)
+
+    def test_written_site_has_a_small_index_and_one_file_per_date(self):
         with tempfile.TemporaryDirectory() as tmp:
-            output = Path(tmp) / "index.html"
-            with mock.patch.object(storage, "CSV_MIRROR", REPO_HISTORY):
-                payload_b64 = generate_html.build_payload()
-            generate_html.write_html(output, payload_b64)
-            html = output.read_text(encoding="utf-8")
+            out = Path(tmp)
+            (out / "data").mkdir()
+            (out / "data" / "1999-01-01.json").write_text("{}", encoding="utf-8")
+            index = generate_html.write_site(out, self.payload, self.days)
+            html = index.read_text(encoding="utf-8")
+            written = sorted(p.stem for p in (out / "data").glob("*.json"))
+            one_day = strict_loads((out / "data" / f"{self.payload['latest']}.json").read_text(encoding="utf-8"))
 
-        self.assertIn(
-            "const DB   = JSON.parse(atob('" + payload_b64 + "'));",
-            html,
-        )
+        self.assertEqual(written, sorted(self.days))
+        self.assertEqual(one_day, self.days[self.payload["latest"]])
+        self.assertLess(len(html), 400_000)
+        self.assertNotIn("__DB_JSON__", html)
+        start = html.index('<script id="db" type="application/json">') + len('<script id="db" type="application/json">')
+        embedded = html[start:html.index("</script>", start)]
+        self.assertNotIn("<", embedded)
+        self.assertEqual(strict_loads(embedded), self.payload)
         self.assertIn("function parseCSV(text)", html)
         self.assertIn("function escHtml(val)", html)
+
+    def test_embedded_json_cannot_close_the_script_element(self):
+        embedded = generate_html.embed_json({"note": "</script><script>alert(1)</script>&"})
+        self.assertNotIn("<", embedded)
+        self.assertNotIn(">", embedded)
+        self.assertEqual(json.loads(embedded)["note"], "</script><script>alert(1)</script>&")
 
 
 if __name__ == "__main__":
