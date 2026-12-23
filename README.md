@@ -46,8 +46,13 @@ The workflow runs twice per trading day and is safe to run any number of times:
 
 - **21:30 UTC, Mon–Fri** — the primary run (4:30pm New York in winter,
   5:30pm in summer).
-- **11:15 UTC, Tue–Sat** — a catch-up run before the next open. It does
-  nothing if the day is already stored.
+- **23:30 UTC, Mon–Fri** — a catch-up run. It does nothing if the day is
+  already stored.
+
+Both are deliberately before 8pm New York. Later in the evening Yahoo returns
+the day's bar with no closing price (every run that GitHub delayed past that
+point in September 2026 hit this). Such a run now simply finds nothing new and
+the next run fills the day in.
 
 Each run:
 

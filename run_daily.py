@@ -87,11 +87,11 @@ def run(overwrite: bool = False, as_of: str | None = None, backfill_missing: boo
     targets = [latest] if as_of else _dates_to_fill(calendar, stored, latest)
     if not as_of and latest not in targets and (overwrite or latest not in set(stored)):
         targets.append(latest)
-    checkpoint = paper_trading.checkpoint_date(storage.DATA_DIR)
 
     log.info("Step 3/5: building features and scoring %d date(s)...", len(targets))
     model = MomentumModel()
     today = pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%d")
+    scored_by_day: dict[pd.Timestamp, pd.DataFrame] = {}
     for day in sorted(targets):
         is_backfill = day < latest or bool(as_of and stored and day < stored[-1])
         if is_backfill:
@@ -109,23 +109,32 @@ def run(overwrite: bool = False, as_of: str | None = None, backfill_missing: boo
             log.info("Stored %d rows for %s%s.", n, day.date(), " (backfill)" if is_backfill else "")
             if is_backfill:
                 _annotate("notice", f"Backfilled missing trading date {day.date()}.")
-        # Keep the paper ledger in step, in date order, for dates it has not seen.
-        if checkpoint is None or day.strftime("%Y-%m-%d") > checkpoint:
-            paper_trading.update(scored, prices, storage.DATA_DIR, backfilled=is_backfill)
-            checkpoint = day.strftime("%Y-%m-%d")
+        scored_by_day[day] = scored
     if not targets:
         log.info("Step 4/5: nothing new to store; %s is already the latest stored date.", latest.date())
     else:
         log.info("Step 4/5: stored through %s.", max(targets).date())
 
     log.info("Step 5/5: updating the paper-only portfolio ledger...")
-    if rebuild_paper_ledger:
-        state = paper_trading.rebuild(prices, storage.DATA_DIR, through=latest.strftime("%Y-%m-%d"))
+    latest_label = latest.strftime("%Y-%m-%d")
+    checkpoint = paper_trading.checkpoint_date(storage.DATA_DIR)
+    migrate = paper_trading.needs_migration(storage.DATA_DIR) and checkpoint and checkpoint <= latest_label
+    if rebuild_paper_ledger or migrate:
+        if migrate and not rebuild_paper_ledger:
+            _annotate("notice", "Paper ledger used the old accounting; rebuilding it from the recorded signals.")
+        paper_trading.rebuild(prices, storage.DATA_DIR)
+    # Walk the ledger through every trading date it has not seen, in order --
+    # independent of what was stored above, so it can never skip a day.
+    if checkpoint is None:
+        pending = [latest]
     else:
-        # Idempotent for a date the ledger already has; also migrates an old checkpoint.
-        state = paper_trading.update(_score(prices, latest, model), prices, storage.DATA_DIR) \
-            if (checkpoint is None or latest.strftime("%Y-%m-%d") >= checkpoint) \
-            else paper_trading.load_state(storage.DATA_DIR)
+        pending = [d for d in calendar if d.strftime("%Y-%m-%d") > checkpoint]
+    for day in pending:
+        scored = scored_by_day.get(day)
+        if scored is None:
+            scored = _score(prices, day, model)
+        paper_trading.update(scored, prices, storage.DATA_DIR, backfilled=day < latest)
+    state = paper_trading.load_state(storage.DATA_DIR)
     log.info(
         "Paper tracker: %s; Top 5 %.4f, long-short %.4f, %s %.4f.",
         state["last_processed_date"],

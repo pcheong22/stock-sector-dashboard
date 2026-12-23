@@ -114,6 +114,11 @@ def checkpoint_date(data_dir: Path) -> str | None:
     return load_state(data_dir)["last_processed_date"]
 
 
+def needs_migration(data_dir: Path) -> bool:
+    """True when the checkpoint predates the current accounting and must be rebuilt."""
+    return load_state(data_dir)["version"] in MIGRATABLE_STATE_VERSIONS
+
+
 def _atomic_write_json(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(path.suffix + ".tmp")
@@ -477,6 +482,11 @@ def rebuild(price_history: pd.DataFrame, data_dir: Path, through: str | None = N
     calendar = [_date_string(d) for d in table.index[table[MARKET_BENCHMARK].notna()]]
     if through is None:
         through = calendar[-1]
+    if not calendar or through > calendar[-1]:
+        raise ValueError(
+            f"Cannot rebuild the paper ledger through {through}: complete prices end at "
+            f"{calendar[-1] if calendar else 'nothing'}. Run again once that day's bars are final."
+        )
     dates = [d for d in calendar if first <= d <= through]
     absent = sorted(set(recorded) - set(dates))
     if not dates or dates[0] != first or absent:

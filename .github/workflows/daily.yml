@@ -4,9 +4,11 @@ on:
   schedule:
     # Primary run, Mon-Fri 21:30 UTC (4:30pm New York in winter, 5:30pm in summer).
     - cron: "30 21 * * 1-5"
-    # Catch-up run the next morning, before the US open. It does nothing when
-    # the primary run already stored the day; otherwise it fills the gap.
-    - cron: "15 11 * * 2-6"
+    # Catch-up run two hours later. It does nothing when the primary run already
+    # stored the day; otherwise it fills the gap. Both runs are kept before
+    # 8pm New York: after that, Yahoo returns the day's bar without a close
+    # until the next session (seen on every late run since Sept 2026).
+    - cron: "30 23 * * 1-5"
   workflow_dispatch:
     inputs:
       backfill_missing:

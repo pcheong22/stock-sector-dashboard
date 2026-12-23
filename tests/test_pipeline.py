@@ -117,6 +117,30 @@ class DailyRunTests(unittest.TestCase):
         after = {p.name: p.read_bytes() for p in self.data_dir.glob("*.*")}
         self.assertEqual(before, after)
 
+    def test_ledger_catches_up_on_days_that_are_already_stored(self):
+        for day in self.days[-5:]:
+            self.run_through(day)
+        ledger_path = self.data_dir / paper_trading.LEDGER_FILE
+        equity = ["Date", "Top5Equity", "LongShortEquity", "SPYEquity"]
+        expected = pd.read_csv(ledger_path)[equity]
+        # Rewind the ledger two days while the store keeps every date.
+        rewind_to = self.days[-3].strftime("%Y-%m-%d")
+        paper_trading.rebuild(self.prices, self.data_dir, through=rewind_to)
+        self.assertEqual(paper_trading.checkpoint_date(self.data_dir), rewind_to)
+
+        self.run_through(self.days[-1])
+
+        pd.testing.assert_frame_equal(pd.read_csv(ledger_path)[equity], expected, rtol=1e-12, atol=1e-12)
+
+    def test_rebuild_refuses_to_drop_days_the_prices_do_not_cover_yet(self):
+        for day in self.days[-3:]:
+            self.run_through(day)
+        before = (self.data_dir / paper_trading.LEDGER_FILE).read_bytes()
+        not_final_yet = self.prices[self.prices["Date"] < self.days[-1]]
+        with self.assertRaisesRegex(ValueError, "complete prices end at"):
+            paper_trading.rebuild(not_final_yet, self.data_dir)
+        self.assertEqual((self.data_dir / paper_trading.LEDGER_FILE).read_bytes(), before)
+
     def test_csv_mirror_uses_one_date_format_and_matches_parquet(self):
         self.run_through(self.days[-2])
         self.run_through(self.days[-1])
