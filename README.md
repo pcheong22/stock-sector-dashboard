@@ -125,11 +125,13 @@ and a daily commit adds one small file. (Opening `index.html` straight from
 disk shows the latest date only; older dates need the published site.)
 
 - **Sector Rankings** — average score, breadth, and rank/score/breadth change
-  versus the prior stored date, plus a trend chart: pick a sector (or click
-  its row) to highlight it against the others.
+  versus the prior stored date, each sector's rank a week and a month earlier
+  (5 and 21 trading days), and a trend chart: pick a sector (or click its row)
+  to highlight it against the others.
 - **Global Rankings** — all stocks, with places moved since the prior date.
 - **Sector Drill-Down** — every feature for one sector's stocks.
-- **Paper Portfolio** — equity curves and the full ledger.
+- **Paper Portfolio** — the Top 5's return and its gap to equal weight and to
+  SPY, the return curves, and the full ledger.
 - **Log a Decision** — writes to `data/decision_journal.csv` through the
   GitHub API. The page is public, so use a **fine-grained token limited to
   this repository with only “Contents: Read and write”**, with an expiry. It
