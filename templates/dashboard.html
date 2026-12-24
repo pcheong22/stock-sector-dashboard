@@ -7,7 +7,7 @@
 <style>
 :root{
   color-scheme:dark;
-  --bg:#0f1117;--surface:#1a1d27;--border:#2d3147;--text:#e0e0e0;--muted:#9a9eb0;--accent:#4f8ef7;
+  --bg:#0f1117;--surface:#1a1d27;--border:#2d3147;--text:#e0e0e0;--muted:#9a9eb0;--accent:#4f8ef7;--button:#2f6bd8;
   --green:#2ecc71;--red:#e74c3c;
   /* chart roles (dark steps, validated against --surface) */
   --series-1:#338ced;--series-2:#e76624;--series-3:#00a888;--series-4:#d5d8e2;
@@ -31,8 +31,11 @@ select{background:var(--surface);color:var(--text);border:1px solid var(--border
 /* sticky headers stick to the nearest scroller, so long tables scroll in a box of their own */
 .table-wrap.fit{max-height:85vh;overflow-y:auto}
 table{width:100%;border-collapse:collapse;font-size:.85rem;font-variant-numeric:tabular-nums}
-th{background:var(--surface);padding:8px 10px;text-align:left;box-shadow:inset 0 -2px 0 var(--border);color:var(--muted);font-weight:600;white-space:nowrap;cursor:pointer;user-select:none;position:sticky;top:0;z-index:1}
-th:hover{color:var(--text)}
+th{background:var(--surface);padding:0;text-align:left;box-shadow:inset 0 -2px 0 var(--border);color:var(--muted);font-weight:600;white-space:nowrap;position:sticky;top:0;z-index:1}
+th button,th span.plain{display:block;width:100%;padding:8px 10px;font:inherit;text-align:left;color:inherit}
+th button{background:none;border:none;cursor:pointer;user-select:none}
+th button:hover,th[aria-sort] button{color:var(--text)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 td{padding:7px 10px;border-bottom:1px solid var(--border);white-space:nowrap}
 tr:hover td{background:var(--surface)}
 /* the row's name stays put while the table scrolls sideways */
@@ -43,11 +46,12 @@ tr.pick{cursor:pointer}
 tr.picked td:first-child{box-shadow:inset 3px 0 0 var(--series-1)}
 .up{color:var(--green)}.down{color:var(--red)}
 .rank{color:var(--muted)}
-.bar-wrap{margin-top:20px}
-.bar-row{display:flex;align-items:center;gap:8px;margin-bottom:6px;font-size:.82rem}
-.bar-label{width:180px;text-align:right;color:var(--muted);flex-shrink:0}
-.bar-track{flex:1;height:18px}
-.bar-fill{height:100%;background:var(--series-1);border-radius:0 4px 4px 0;transition:width .4s;display:flex;align-items:center;padding-left:6px;font-size:.78rem;color:#fff;white-space:nowrap}
+.older{color:#f2d77a}
+.help{margin:0 0 12px}
+.help[hidden]{display:none}
+.help dl{max-width:75ch;font-size:.85rem;line-height:1.5}
+.help dt{font-weight:600;margin-top:8px}
+.help dd{color:var(--muted)}
 .caption{color:var(--muted);font-size:.8rem;margin-bottom:10px}
 .banner{background:#332b16;border:1px solid #6e5b20;color:#f2d77a;padding:10px 12px;border-radius:7px;margin-bottom:14px;font-size:.85rem;display:none}
 .banner.show{display:block}
@@ -58,7 +62,7 @@ input[type=password],input[type=date],textarea,select.field{background:var(--sur
 textarea{resize:vertical;min-height:72px}
 .radio-group{display:flex;gap:16px}
 .radio-group label{display:flex;align-items:center;gap:6px;font-size:.9rem;cursor:pointer;color:var(--text)}
-.btn{background:var(--accent);color:#fff;border:none;padding:8px 20px;border-radius:6px;cursor:pointer;font-size:.9rem}
+.btn{background:var(--button);color:#fff;border:none;padding:8px 20px;border-radius:6px;cursor:pointer;font-size:.9rem}
 .btn:hover{opacity:.85}
 .btn.muted{background:var(--border)}
 .seg{display:inline-flex;border:1px solid var(--border);border-radius:6px;overflow:hidden}
@@ -99,12 +103,19 @@ summary{cursor:pointer;color:var(--muted);font-size:.85rem;margin-bottom:10px}
 .tip .tip-row.hl span.name{color:var(--text)}
 @media (max-width:640px){
   body{padding:14px}
-  .bar-label{width:120px}
   .cards{grid-template-columns:1fr 1fr}
-  th,td{padding-left:4px;padding-right:4px}
+  td,th button,th span.plain{padding-left:4px;padding-right:4px}
   th{white-space:normal;vertical-align:bottom}
   td.name-col{white-space:normal;max-width:110px}
   td.key-col{box-shadow:1px 0 0 var(--border)} /* a collapsed border would scroll away */
+  .tabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+  .tab{flex:none}
+}
+@media (max-width:640px),(pointer:coarse){
+  .tab,select,th button,.seg button,.btn,.radio-group label,input[type=password],input[type=date]{min-height:44px}
+  .seg button{min-width:44px}
+  .radio-group label{min-width:64px}
+  summary{padding:14px 0;margin-bottom:0}
 }
 </style>
 </head>
@@ -114,21 +125,36 @@ summary{cursor:pointer;color:var(--muted);font-size:.85rem;margin-bottom:10px}
 <div class="controls">
   <label for="date-select">Date:</label>
   <select id="date-select"></select>
-  <span id="meta" style="color:var(--muted);font-size:.82rem"></span>
+  <span style="color:var(--muted);font-size:.82rem"><span id="freshness"></span><span id="meta"></span></span>
 </div>
 <div class="banner" id="load-error" role="alert"></div>
 <div class="tabs" role="tablist">
-  <button class="tab active" data-tab="sector">Sector Rankings</button>
-  <button class="tab" data-tab="global">Global Rankings</button>
-  <button class="tab" data-tab="drill">Sector Drill-Down</button>
-  <button class="tab" data-tab="paper">Paper Portfolio</button>
-  <button class="tab" data-tab="journal">Log a Decision</button>
+  <button class="tab active" id="tab-sector" data-tab="sector" role="tab" aria-controls="sector" aria-selected="true" tabindex="0">Sector Rankings</button>
+  <button class="tab" id="tab-global" data-tab="global" role="tab" aria-controls="global" aria-selected="false" tabindex="-1">Global Rankings</button>
+  <button class="tab" id="tab-drill" data-tab="drill" role="tab" aria-controls="drill" aria-selected="false" tabindex="-1">Sector Drill-Down</button>
+  <button class="tab" id="tab-paper" data-tab="paper" role="tab" aria-controls="paper" aria-selected="false" tabindex="-1">Paper Portfolio</button>
+  <button class="tab" id="tab-journal" data-tab="journal" role="tab" aria-controls="journal" aria-selected="false" tabindex="-1">Log a Decision</button>
 </div>
 
-<div id="sector" class="panel active">
+<details class="help" id="help">
+  <summary>How to read this</summary>
+  <dl>
+    <dt>Global score</dt>
+    <dd>Where a stock ranks for momentum among all the stocks here, up to 100 for the strongest. It rests mostly on price gains over the past 3, 6 and 12 months, and on how the stock did against SPY and its sector&#39;s ETF. It describes what has already happened; it is not a forecast.</dd>
+    <dt>Sector score</dt>
+    <dd>The same ranking, but only against the other stocks in its own sector. A stock can lead a weak sector and still have a middling Global score.</dd>
+    <dt>Avg score and Breadth</dt>
+    <dd>Sectors are ranked by the average Global score of their stocks. Breadth is the share of those stocks scoring above 60, so a high average with low breadth means a few stocks are doing the work.</dd>
+    <dt>Rank chg, 1w ago and 1M ago</dt>
+    <dd>Rank chg is places moved since the previous stored day (&#9650; is up the table). 1w ago and 1M ago are the sector&#39;s rank 5 and 21 trading days earlier.</dd>
+    <dt>&mdash;</dt>
+    <dd>Nothing to show or compare with. In Rank chg it means the stock had no score on the previous day.</dd>
+  </dl>
+</details>
+
+<div id="sector" class="panel active" role="tabpanel" aria-labelledby="tab-sector">
   <p class="caption" id="sector-caption"></p>
   <div class="table-wrap"><table id="sector-table"></table></div>
-  <div class="bar-wrap" id="sector-bars"></div>
 
   <div class="controls" style="margin:28px 0 0">
     <label for="trend-sector">Highlight:</label>
@@ -142,7 +168,7 @@ summary{cursor:pointer;color:var(--muted);font-size:.85rem;margin-bottom:10px}
   </div>
   <figure class="chart-card" style="margin-top:12px">
     <div class="chart-title" id="trend-title">Sector score trend</div>
-    <div class="chart-sub">Average GlobalScore of each sector's stocks, one point per stored trading day. Click a row above to highlight that sector.</div>
+    <div class="chart-sub">Average Global score of each sector's stocks, one point per stored trading day. Click a row above to highlight that sector.</div>
     <div class="legend" id="trend-legend"></div>
     <div class="chart" id="trend-chart"></div>
     <details>
@@ -152,20 +178,20 @@ summary{cursor:pointer;color:var(--muted);font-size:.85rem;margin-bottom:10px}
   </figure>
 </div>
 
-<div id="global" class="panel">
+<div id="global" class="panel" role="tabpanel" aria-labelledby="tab-global">
   <p class="caption" id="global-caption"></p>
-  <div class="table-wrap fit"><table id="global-table"></table></div>
+  <div class="table-wrap fit" tabindex="0" role="region" aria-label="All stocks"><table id="global-table"></table></div>
 </div>
 
-<div id="drill" class="panel">
+<div id="drill" class="panel" role="tabpanel" aria-labelledby="tab-drill">
   <div class="controls">
     <label for="drill-sector">Sector:</label>
     <select id="drill-sector"></select>
   </div>
-  <div class="table-wrap fit"><table id="drill-table"></table></div>
+  <div class="table-wrap fit" tabindex="0" role="region" aria-label="Stocks in this sector"><table id="drill-table"></table></div>
 </div>
 
-<div id="paper" class="panel">
+<div id="paper" class="panel" role="tabpanel" aria-labelledby="tab-paper">
   <h2>Prospective Paper Portfolio</h2>
   <div class="banner show" id="paper-warning"></div>
   <div class="banner" id="paper-rebuild" role="status">&#9888; These figures predate an accounting fix (daily returns were compounded against the last rebalance price). The ledger is rebuilt automatically on the next daily run.</div>
@@ -184,13 +210,13 @@ summary{cursor:pointer;color:var(--muted);font-size:.85rem;margin-bottom:10px}
     <div class="legend" id="paper-legend"></div>
     <div class="chart" id="paper-chart"></div>
   </figure>
-  <div class="table-wrap tall"><table id="paper-table"></table></div>
+  <div class="table-wrap tall" tabindex="0" role="region" aria-label="Paper ledger"><table id="paper-table"></table></div>
 </div>
 
-<div id="journal" class="panel">
+<div id="journal" class="panel" role="tabpanel" aria-labelledby="tab-journal">
   <h2 style="margin-bottom:4px">Log a Decision</h2>
   <p class="caption" style="margin-bottom:14px">Sector-level relative-value calls. Outcome filled in at Phase 3 review.</p>
-  <p class="field" style="font-size:.85rem;color:var(--muted);margin-bottom:4px">GitHub token (saved in your browser only):</p>
+  <label class="field" for="gh-token" style="display:block;margin-bottom:4px">GitHub token (saved in your browser only):</label>
   <div class="token-row">
     <input type="password" id="gh-token" placeholder="github_pat_..." autocomplete="off" />
     <button class="btn" onclick="saveToken()">Save</button>
@@ -223,8 +249,8 @@ __SECTOR_OPTIONS__
       <textarea id="j-decision" placeholder="e.g. Overweighted Technology vs Energy"></textarea>
     </div>
     <div class="form-group">
-      <label class="field">Did the sector rankings change this vs what you would have done otherwise?</label>
-      <div class="radio-group">
+      <span class="caption" id="j-influenced" style="font-size:.85rem;margin:0">Did the sector rankings change this vs what you would have done otherwise?</span>
+      <div class="radio-group" role="radiogroup" aria-labelledby="j-influenced">
         <label><input type="radio" name="influenced" value="Y" checked> Yes</label>
         <label><input type="radio" name="influenced" value="N"> No</label>
       </div>
@@ -363,12 +389,36 @@ var CHANGE_COLS={"ScoreChange":1,"BreadthChange":1,"RankChange":1};
 var EQUITY_COLS={"Top 5 Equity":1,"Long-Short Equity":1,"SPY Equity":1,"Equal-Weight Equity":1};
 var LABELS={
   "AvgGlobalScore":"Avg score","MedianGlobalScore":"Median score","NumConstituents":"Stocks",
-  "BreadthPct":"Breadth >60","RankChange":"Rank chg","ScoreChange":"Score chg","BreadthChange":"Breadth chg",
+  "BreadthPct":"Breadth >60","Rank1W":"Rank 1w ago","Rank1M":"Rank 1M ago","RankChange":"Rank chg","ScoreChange":"Score chg","BreadthChange":"Breadth chg",
   "GlobalScore":"Global score","SectorScore":"Sector score",
   "ret_1M":"1M","ret_3M":"3M","ret_6M":"6M","ret_12M":"12M",
   "dist_from_52w_high":"vs 52w high","dist_from_52w_low":"vs 52w low","realized_vol_21d":"Vol 21d",
   "trend_r2_63d":"Trend R\u00b2 63d","rsi_14":"RSI 14",
   "rel_ret_3M_vs_market":"3M vs SPY","rel_ret_3M_vs_sector":"3M vs sector ETF"
+};
+// Header tooltips, in words.
+var HELP={
+  "AvgGlobalScore":"Average Global score of the sector's stocks",
+  "MedianGlobalScore":"Global score of the sector's middle stock",
+  "NumConstituents":"Number of stocks scored in the sector",
+  "BreadthPct":"Share of the sector's stocks with a Global score above 60",
+  "RankChange":"Places moved since the previous stored day",
+  "Rank1W":"Sector's rank 5 trading days earlier",
+  "Rank1M":"Sector's rank 21 trading days earlier",
+  "ScoreChange":"Change in average score since the previous stored day",
+  "BreadthChange":"Change in breadth since the previous stored day, in percentage points",
+  "GlobalScore":"Momentum rank among all stocks here; 100 is the strongest",
+  "SectorScore":"Momentum rank within the stock's own sector; 100 is the strongest",
+  "Price":"Closing price",
+  "ret_1M":"Price change over 1 month","ret_3M":"Price change over 3 months",
+  "ret_6M":"Price change over 6 months","ret_12M":"Price change over 12 months",
+  "dist_from_52w_high":"How far the price is below its 52-week high",
+  "dist_from_52w_low":"How far the price is above its 52-week low",
+  "realized_vol_21d":"How much the price has swung over the past 21 trading days, as a yearly rate",
+  "trend_r2_63d":"How steady the 3-month trend is, from 0 (erratic) to 1 (a straight line)",
+  "rsi_14":"Relative strength index over 14 days: above 70 is often called overbought, below 30 oversold",
+  "rel_ret_3M_vs_market":"3-month price change minus SPY's",
+  "rel_ret_3M_vs_sector":"3-month price change minus its sector ETF's"
 };
 
 function escHtml(val){
@@ -407,19 +457,35 @@ function changesAfter(scoreCol,cols,rows){
   return {cols:pick(cols),rows:rows.map(pick)};
 }
 
-// opts: {rank:true} shows each row's original position; {key:column} keeps that column in view;
+// Adds each sector's rank a week and a month before `date`, next to its rank change.
+function withPastRanks(date,t){
+  var T=DB.trends, at=T.dates.indexOf(date), si=t.cols.indexOf("Sector");
+  var after=t.cols.indexOf("RankChange")>=0?"RankChange":"AvgGlobalScore";
+  var pos=t.cols.indexOf(after)+1, past=[["Rank1W",at-5],["Rank1M",at-21]].filter(function(p){return p[1]>=0;});
+  function put(row,extra){return row.slice(0,pos).concat(extra,row.slice(pos));}
+  return {
+    cols:put(t.cols,past.map(function(p){return p[0];})),
+    rows:t.rows.map(function(r){return put(r,past.map(function(p){return (T.ranks[r[si]]||[])[p[1]];}));}),
+    dates:past.map(function(p){return T.dates[p[1]];})
+  };
+}
+
+// opts: {rank:true} shows each row's original position; {sorted:column} is the order the rows arrive in, highest first;
+//       {key:column} keeps that column in view;
 //       {pickCol:i,onPick:fn,picked:fn} makes rows selectable, picked() naming the current one.
 function buildTable(tableEl,cols,rows,opts){
   opts=opts||{};
-  var sortCol=-1,sortAsc=false,keyCol=opts.key?cols.indexOf(opts.key):-1;
+  var sortCol=opts.sorted?cols.indexOf(opts.sorted):-1,sortAsc=false,keyCol=opts.key?cols.indexOf(opts.key):-1;
   function cls(i){
     var names=(i===keyCol?"key-col ":"")+(cols[i]==="Sector"?"name-col":"");
     return names?' class="'+names.trim()+'"':"";
   }
   var indexed=rows.map(function(r,i){return {r:r,n:i+1};});
   function render(data){
-    var head="<thead><tr>"+(opts.rank?"<th>#</th>":"")+cols.map(function(c,i){
-      return "<th"+cls(i)+' data-i="'+i+'" title="'+escHtml(c)+'">'+escHtml(LABELS[c]||c)+"</th>";
+    var head="<thead><tr>"+(opts.rank?'<th><span class="plain">#</span></th>':"")+cols.map(function(c,i){
+      var on=i===sortCol;
+      return "<th"+cls(i)+' data-col="'+escHtml(c)+'"'+(on?' aria-sort="'+(sortAsc?"ascending":"descending")+'"':"")+(HELP[c]?' title="'+escHtml(HELP[c])+'"':"")+
+        '><button type="button" data-i="'+i+'">'+escHtml(LABELS[c]||c)+(on?'<span aria-hidden="true"> '+(sortAsc?"\u2191":"\u2193")+"</span>":"")+"</button></th>";
     }).join("")+"</tr></thead>";
     var picked=opts.onPick?opts.picked():null;
     var body="<tbody>"+data.map(function(item){
@@ -428,9 +494,9 @@ function buildTable(tableEl,cols,rows,opts){
         item.r.map(function(v,i){return "<td"+cls(i)+">"+fmt(cols[i],v)+"</td>";}).join("")+"</tr>";
     }).join("")+"</tbody>";
     tableEl.innerHTML=head+body;
-    tableEl.querySelectorAll("th[data-i]").forEach(function(th){
-      th.addEventListener("click",function(){
-        var i=+th.dataset.i;
+    tableEl.querySelectorAll("th button").forEach(function(btn){
+      btn.addEventListener("click",function(){
+        var i=+btn.dataset.i;
         if(sortCol===i) sortAsc=!sortAsc; else{sortCol=i;sortAsc=false;}
         render(data.slice().sort(function(a,b){
           var av=a.r[i],bv=b.r[i];
@@ -439,6 +505,7 @@ function buildTable(tableEl,cols,rows,opts){
           if(av===bv) return 0;
           return sortAsc?(av>bv?1:-1):(av<bv?1:-1);
         }));
+        tableEl.querySelector('th button[data-i="'+i+'"]').focus({preventScroll:true}); // the old button is gone
       });
     });
     if(opts.onPick){
@@ -448,14 +515,6 @@ function buildTable(tableEl,cols,rows,opts){
     }
   }
   render(indexed);
-}
-
-function buildBars(el,rows,cols){
-  var si=cols.indexOf("Sector"),vi=cols.indexOf("AvgGlobalScore");
-  el.innerHTML=rows.map(function(r){
-    var pct=Math.max(0,Math.min(100,r[vi])).toFixed(1);
-    return '<div class="bar-row"><div class="bar-label">'+escHtml(r[si])+'</div><div class="bar-track"><div class="bar-fill" style="width:'+pct+'%">'+Number(r[vi]).toFixed(1)+'</div></div></div>';
-  }).join("");
 }
 
 // ── line chart (inline SVG, no dependencies) ─────────────────────────────────
@@ -476,6 +535,8 @@ function niceTicks(lo,hi,count){
   return ticks;
 }
 var MONTHS=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+var DAYS=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+function longDate(iso){ return DAYS[new Date(iso+"T00:00:00Z").getUTCDay()]+" "+(+iso.slice(8,10))+" "+MONTHS[+iso.slice(5,7)-1]+" "+iso.slice(0,4); }
 function shortDate(iso){ return MONTHS[+iso.slice(5,7)-1]+" "+(+iso.slice(8,10)); }
 
 function lineChart(host,cfg){
@@ -605,7 +666,7 @@ function renderTrend(){
     label:"Line chart of average GlobalScore by sector over time, "+trendSector+" highlighted"});
   var ranks=T.ranks[trendSector].slice(from), scores=T.scores[trendSector].slice(from);
   var rows=dates.map(function(d,i){ return [d,scores[i],ranks[i]]; }).reverse();
-  buildTable($("trend-table"),["Date","AvgGlobalScore","Sector rank"],rows,{key:"Date"});
+  buildTable($("trend-table"),["Date","AvgGlobalScore","Sector rank"],rows,{sorted:"Date",key:"Date"});
   $("trend-sector").value=trendSector;
   document.querySelectorAll("#sector-table tr.pick").forEach(function(tr){
     tr.classList.toggle("picked",tr.dataset.pick===trendSector);
@@ -618,20 +679,22 @@ var current=null;
 function render(d){
   current=d;
   var scored=d.global_rows.length;
-  var meta=scored+" tickers scored";
+  var fresh=$("freshness"), older=d.date!==DB.latest;
+  fresh.textContent=older?"Older day: "+longDate(d.date)+". The latest is "+longDate(DB.latest)+".":"Data through the close on "+longDate(d.date)+".";
+  fresh.classList.toggle("older",older);
+  var meta=" "+scored+" tickers scored";
   if(d.date===DB.latest&&DB.missing_tickers.length) meta+=" \u00b7 no price bar for "+DB.missing_tickers.join(", ")+" (skipped)";
   if(d.note) meta+=" \u00b7 "+d.note;
   $("meta").textContent=meta;
   var hasPrior=d.sector_cols.indexOf("ScoreChange")>=0;
   var changes=hasPrior?"Changes vs. prior stored date ("+d.prior+").":"No prior date for comparison yet.";
-  $("sector-caption").textContent=changes+" Breadth = share of the sector's stocks scoring above 60.";
+  var sectors=withPastRanks(d.date,changesAfter("AvgGlobalScore",d.sector_cols,d.sector_rows));
+  $("sector-caption").textContent=changes+(sectors.dates.length?" 1w ago = "+sectors.dates[0]+(sectors.dates[1]?", 1M ago = "+sectors.dates[1]:"")+".":"");
   $("global-caption").textContent=hasPrior?"Rank chg = places moved since "+d.prior+" (\u25b2 = up the table).":"";
-  var sectors=changesAfter("AvgGlobalScore",d.sector_cols,d.sector_rows);
   buildTable($("sector-table"),sectors.cols,sectors.rows,
-    {rank:true,key:"Sector",pickCol:sectors.cols.indexOf("Sector"),onPick:pickSector,picked:function(){return trendSector;}});
-  buildBars($("sector-bars"),d.sector_rows,d.sector_cols);
+    {rank:true,sorted:"AvgGlobalScore",key:"Sector",pickCol:sectors.cols.indexOf("Sector"),onPick:pickSector,picked:function(){return trendSector;}});
   var stocks=changesAfter("GlobalScore",d.global_cols,d.global_rows);
-  buildTable($("global-table"),stocks.cols,stocks.rows,{rank:true,key:"Ticker"});
+  buildTable($("global-table"),stocks.cols,stocks.rows,{rank:true,sorted:"GlobalScore",key:"Ticker"});
   var ds=$("drill-sector"),prev=ds.value;
   ds.innerHTML=Object.keys(d.drill).sort().map(function(s){return '<option value="'+escHtml(s)+'">'+escHtml(s)+"</option>";}).join("");
   if(prev&&d.drill[prev]) ds.value=prev;
@@ -640,7 +703,7 @@ function render(d){
 function renderDrill(){
   var s=$("drill-sector").value;
   if(!current||!current.drill[s]) return;
-  buildTable($("drill-table"),current.drill_cols,current.drill[s],{rank:true,key:"Ticker"});
+  buildTable($("drill-table"),current.drill_cols,current.drill[s],{rank:true,sorted:"SectorScore",key:"Ticker"});
 }
 
 // Older dates live in data/<date>.json and are fetched only when selected.
@@ -724,7 +787,7 @@ function renderPaper(){
   lineChart($("paper-chart"),{dates:eq.dates,series:series,ref:0,fmt:pct,
     tickFmt:function(v){return pct(v).replace(".0","");},
     label:"Line chart of paper portfolio returns since the first paper trade: Top 5, equal-weight sectors, SPY, and Top 5 minus Bottom 5"});
-  buildTable($("paper-table"),p.ledger_cols||[],p.ledger_rows||[],{key:"Date"});
+  buildTable($("paper-table"),p.ledger_cols||[],p.ledger_rows||[],{sorted:"Date",key:"Date"});
 }
 
 function renderStaleBanner(){
@@ -748,13 +811,26 @@ DB.dates.forEach(function(d){var o=document.createElement("option");o.value=o.te
 dateSelect.value=DB.latest;
 dateSelect.addEventListener("change",function(){selectDate(dateSelect.value);});
 $("drill-sector").addEventListener("change",renderDrill);
-document.querySelectorAll(".tab").forEach(function(tab){
-  tab.addEventListener("click",function(){
-    document.querySelectorAll(".tab,.panel").forEach(function(el){el.classList.remove("active");});
-    tab.classList.add("active");
-    $(tab.dataset.tab).classList.add("active");
-    if(tab.dataset.tab==="paper") renderPaper();   // charts need a visible container to size
-    if(tab.dataset.tab==="sector") renderTrend();
+var tabs=Array.prototype.slice.call(document.querySelectorAll(".tab"));
+function showTab(tab){
+  tabs.forEach(function(t){
+    var on=t===tab;
+    t.classList.toggle("active",on);
+    t.setAttribute("aria-selected",on?"true":"false");
+    t.tabIndex=on?0:-1;
+    $(t.dataset.tab).classList.toggle("active",on);
+  });
+  tab.scrollIntoView({block:"nearest",inline:"nearest"});
+  $("help").hidden=tab.dataset.tab==="paper"||tab.dataset.tab==="journal"; // it explains the ranking tables
+  if(tab.dataset.tab==="paper") renderPaper();   // charts need a visible container to size
+  if(tab.dataset.tab==="sector") renderTrend();
+}
+tabs.forEach(function(tab,i){
+  tab.addEventListener("click",function(){showTab(tab);});
+  tab.addEventListener("keydown",function(ev){
+    var to={ArrowRight:(i+1)%tabs.length,ArrowLeft:(i+tabs.length-1)%tabs.length,Home:0,End:tabs.length-1}[ev.key];
+    if(to===undefined) return;
+    ev.preventDefault(); showTab(tabs[to]); tabs[to].focus();
   });
 });
 var trendSelect=$("trend-sector");
