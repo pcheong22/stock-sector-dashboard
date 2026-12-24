@@ -13,6 +13,7 @@
     "Health Care",
     "Utilities"
   ],
+  "equal_weight_equity": 1.007224547847214,
   "last_prices": {
     "SPY": 734.4400024414062,
     "XLB": 49.310001373291016,
@@ -29,10 +30,10 @@
   },
   "last_processed_date": "2026-12-23",
   "last_signal_date": "2026-12-18",
-  "long_short_equity": 0.9588876141398833,
+  "long_short_equity": 0.9587943160169735,
   "pending_signal": null,
-  "spy_equity": 0.9595659145974209,
-  "top5_equity": 0.9980185369626021,
+  "spy_equity": 0.959565914597421,
+  "top5_equity": 0.9980263346786445,
   "trading_days_since_signal": 3,
   "version": 2
 }
