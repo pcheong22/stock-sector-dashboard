@@ -205,11 +205,13 @@ def main():
             )
         st.caption(paper["rules"])
         latest = paper.get("latest") or {}
-        cols = st.columns(4)
+        cols = st.columns(5)
         cols[0].metric("Status", paper["status"])
         cols[1].metric("Top 5 equity", f"{latest.get('top5_equity', 1):.3f}x")
         cols[2].metric("Long-short equity", f"{latest.get('long_short_equity', 1):.3f}x")
         cols[3].metric("SPY equity", f"{latest.get('spy_equity', 1):.3f}x")
+        equal_weight = latest.get("equal_weight_equity")
+        cols[4].metric("Equal-weight sectors", "—" if equal_weight is None else f"{equal_weight:.3f}x")
         if paper.get("pending"):
             pending = paper["pending"]
             st.info(
@@ -220,7 +222,8 @@ def main():
         equity = paper.get("equity") or {}
         if equity.get("dates"):
             st.line_chart(pd.DataFrame(
-                {"Top 5": equity["top5"], "Long-short": equity["long_short"], "SPY": equity["spy"]},
+                {"Top 5": equity["top5"], "Long-short": equity["long_short"], "SPY": equity["spy"],
+                 "Equal-weight sectors": pd.Series(equity["equal_weight"], dtype=float).to_numpy()},
                 index=pd.to_datetime(equity["dates"]),
             ))
         if paper["ledger_rows"]:

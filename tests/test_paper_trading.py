@@ -200,6 +200,66 @@ class PaperTradingTests(unittest.TestCase):
         self.assertLess(ledger["SPYEquity"].max(), 2.0)
         self.assertFalse(paper_trading.dashboard_payload(self.data_dir)["needs_rebuild"])
 
+    def test_equal_weight_comparator_averages_every_sector_etf(self):
+        paper_trading.initialize_from_history(scored_for("2026-08-03"), self.data_dir)
+        state = paper_trading.update(scored_for("2026-08-04"), prices_for("2026-08-04"), self.data_dir)
+        self.assertEqual(state["equal_weight_equity"], 1.0)  # starts with SPY, no entry cost
+        # Only the middle sector moves: it is in neither the top nor the bottom five.
+        middle = (set(SECTORS) - set(state["active_top"]) - set(state["active_bottom"])).pop()
+        state = paper_trading.update(
+            scored_for("2026-08-05"), prices_for("2026-08-05", {SECTOR_ETFS[middle]: 111.0}), self.data_dir
+        )
+        self.assertAlmostEqual(state["equal_weight_equity"], 1.01, places=12)
+        self.assertAlmostEqual(state["top5_equity"], 0.999, places=12)
+        self.assertEqual(state["spy_equity"], 1.0)
+
+    def _strip_equal_weight(self):
+        """Make the files look as they did before the comparator existed."""
+        ledger_path = self.data_dir / paper_trading.LEDGER_FILE
+        added = ["EqualWeightEquity", "EqualWeightDailyReturn"]
+        pd.read_csv(ledger_path, dtype=str, keep_default_na=False).drop(columns=added).to_csv(ledger_path, index=False)
+        state_path = self.data_dir / paper_trading.STATE_FILE
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        del state["equal_weight_equity"]
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+
+    def test_equal_weight_is_added_to_an_older_ledger_without_changing_it(self):
+        days = pd.bdate_range("2026-08-03", periods=15)
+        fetch = self._moving_fetch(days)
+        expected = self._replay(self.data_dir, days, fetch)
+        read = lambda: pd.read_csv(self.data_dir / paper_trading.LEDGER_FILE, dtype=str, keep_default_na=False)
+        complete = read()
+        self._strip_equal_weight()
+
+        payload = paper_trading.dashboard_payload(self.data_dir)
+        self.assertIsNone(payload["latest"]["equal_weight_equity"])
+        self.assertEqual(payload["equity"]["equal_weight"], [None] * len(days))
+        self.assertFalse(payload["needs_rebuild"])
+
+        # Prices that miss the newest row cannot fill it; nothing is written.
+        self.assertFalse(paper_trading.fill_equal_weight(fetch[fetch["Date"] < days[-1]], self.data_dir))
+        self.assertNotIn("EqualWeightEquity", read().columns)
+
+        self.assertTrue(paper_trading.fill_equal_weight(fetch, self.data_dir))
+        filled = read()
+        old = [c for c in complete.columns if not c.startswith("EqualWeight")]
+        pd.testing.assert_frame_equal(filled[old], complete[old])
+        for column in ["EqualWeightEquity", "EqualWeightDailyReturn"]:
+            pd.testing.assert_series_equal(
+                filled[column].astype(float), complete[column].astype(float), rtol=1e-12, atol=1e-12)
+        self.assertAlmostEqual(paper_trading.load_state(self.data_dir)["equal_weight_equity"],
+                               expected["equal_weight_equity"], places=12)
+        self.assertFalse(paper_trading.fill_equal_weight(fetch, self.data_dir))
+
+    def test_equal_weight_leaves_a_row_blank_when_its_prices_are_gone(self):
+        days = pd.bdate_range("2026-08-03", periods=8)
+        fetch = self._moving_fetch(days)
+        self._replay(self.data_dir, days, fetch)
+        self._strip_equal_weight()
+        self.assertTrue(paper_trading.fill_equal_weight(fetch[fetch["Date"] != days[4]], self.data_dir))
+        values = paper_trading.dashboard_payload(self.data_dir)["equity"]["equal_weight"]
+        self.assertEqual([v is None for v in values], [i == 4 for i in range(8)])
+
 
 if __name__ == "__main__":
     unittest.main()

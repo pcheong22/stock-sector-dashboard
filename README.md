@@ -75,7 +75,10 @@ Each run:
    (within about two months — as far back as the fetched history allows a
    full 12-month feature window). Filled days carry a `Backfilled on …` note
    in `CorporateActionNote` because they use prices as restated on the day
-   they were filled, not as seen live.
+   they were filled, not as seen live. A missed date whose prices are still
+   incomplete is skipped with a warning and tried again on every later run; it
+   never stops newer days from being stored. Until it is complete, the paper
+   ledger folds it into the next day's row.
 5. Advances the paper portfolio, regenerates `docs/`, and commits `data/` and
    `docs/`. If something else pushed in the meantime (a journal entry), it
    rebases and retries.
@@ -142,7 +145,17 @@ rules are frozen so the prospective results remain comparable:
 - execute hypothetically at the next trading-day close using the mapped
   sector ETFs;
 - charge 10 basis points one-way on measured sector-membership turnover;
-- track Top 5 Long, Top 5 minus Bottom 5, and SPY from a $1 starting value.
+- track Top 5 Long, Top 5 minus Bottom 5, SPY, and an equal-weight mix of all
+  11 sector ETFs from a $1 starting value.
+
+**Compare Top 5 with equal weight, not only with SPY.** SPY is dominated by its
+largest sectors, so simply holding sectors equally can beat or trail it by
+several points without any ranking skill. The equal-weight line averages the
+daily returns of all 11 sector ETFs the same way the Top 5 line averages its
+five, so the gap between them is what the ranking (less its costs) adds. Like
+SPY it pays no costs. It was added in December 2026: the first daily run
+afterwards fills in its whole history from the same prices and leaves every
+previously recorded figure unchanged.
 
 Each day's return is measured from the previous processed close to the run
 date's close, both taken from the same price fetch, so dividends are counted
