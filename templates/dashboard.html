@@ -28,11 +28,17 @@ select{background:var(--surface);color:var(--text);border:1px solid var(--border
 .panel.loading{opacity:.45;transition:opacity .15s}
 .table-wrap{overflow-x:auto}
 .table-wrap.tall{max-height:520px;overflow-y:auto}
+/* sticky headers stick to the nearest scroller, so long tables scroll in a box of their own */
+.table-wrap.fit{max-height:85vh;overflow-y:auto}
 table{width:100%;border-collapse:collapse;font-size:.85rem;font-variant-numeric:tabular-nums}
-th{background:var(--surface);padding:8px 10px;text-align:left;border-bottom:2px solid var(--border);color:var(--muted);font-weight:600;white-space:nowrap;cursor:pointer;user-select:none;position:sticky;top:0}
+th{background:var(--surface);padding:8px 10px;text-align:left;box-shadow:inset 0 -2px 0 var(--border);color:var(--muted);font-weight:600;white-space:nowrap;cursor:pointer;user-select:none;position:sticky;top:0;z-index:1}
 th:hover{color:var(--text)}
 td{padding:7px 10px;border-bottom:1px solid var(--border);white-space:nowrap}
 tr:hover td{background:var(--surface)}
+/* the row's name stays put while the table scrolls sideways */
+td.key-col{position:sticky;left:0;background:var(--bg)}
+.chart-card td.key-col{background:var(--surface)}
+th.key-col{left:0;z-index:2}
 tr.pick{cursor:pointer}
 tr.picked td:first-child{box-shadow:inset 3px 0 0 var(--series-1)}
 .up{color:var(--green)}.down{color:var(--red)}
@@ -69,6 +75,7 @@ textarea{resize:vertical;min-height:72px}
 .card{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
 .card-label{color:var(--muted);font-size:.78rem;margin-bottom:5px}
 .card-value{font-size:1.25rem;font-weight:700}
+.card-note{color:var(--muted);font-size:.78rem;margin-top:3px}
 details{margin-top:16px}
 summary{cursor:pointer;color:var(--muted);font-size:.85rem;margin-bottom:10px}
 /* charts */
@@ -90,7 +97,15 @@ summary{cursor:pointer;color:var(--muted);font-size:.85rem;margin-bottom:10px}
 .tip .tip-row b{color:var(--text);min-width:44px;text-align:right;font-variant-numeric:tabular-nums}
 .tip .tip-row span.name{color:var(--muted)}
 .tip .tip-row.hl span.name{color:var(--text)}
-@media (max-width:640px){body{padding:14px}.bar-label{width:120px}}
+@media (max-width:640px){
+  body{padding:14px}
+  .bar-label{width:120px}
+  .cards{grid-template-columns:1fr 1fr}
+  th,td{padding-left:4px;padding-right:4px}
+  th{white-space:normal;vertical-align:bottom}
+  td.name-col{white-space:normal;max-width:110px}
+  td.key-col{box-shadow:1px 0 0 var(--border)} /* a collapsed border would scroll away */
+}
 </style>
 </head>
 <body>
@@ -101,6 +116,7 @@ summary{cursor:pointer;color:var(--muted);font-size:.85rem;margin-bottom:10px}
   <select id="date-select"></select>
   <span id="meta" style="color:var(--muted);font-size:.82rem"></span>
 </div>
+<div class="banner" id="load-error" role="alert"></div>
 <div class="tabs" role="tablist">
   <button class="tab active" data-tab="sector">Sector Rankings</button>
   <button class="tab" data-tab="global">Global Rankings</button>
@@ -138,7 +154,7 @@ summary{cursor:pointer;color:var(--muted);font-size:.85rem;margin-bottom:10px}
 
 <div id="global" class="panel">
   <p class="caption" id="global-caption"></p>
-  <div class="table-wrap"><table id="global-table"></table></div>
+  <div class="table-wrap fit"><table id="global-table"></table></div>
 </div>
 
 <div id="drill" class="panel">
@@ -146,7 +162,7 @@ summary{cursor:pointer;color:var(--muted);font-size:.85rem;margin-bottom:10px}
     <label for="drill-sector">Sector:</label>
     <select id="drill-sector"></select>
   </div>
-  <div class="table-wrap"><table id="drill-table"></table></div>
+  <div class="table-wrap fit"><table id="drill-table"></table></div>
 </div>
 
 <div id="paper" class="panel">
@@ -155,16 +171,16 @@ summary{cursor:pointer;color:var(--muted);font-size:.85rem;margin-bottom:10px}
   <div class="banner" id="paper-rebuild" role="status">&#9888; These figures predate an accounting fix (daily returns were compounded against the last rebalance price). The ledger is rebuilt automatically on the next daily run.</div>
   <p class="caption" id="paper-rules"></p>
   <div class="cards">
-    <div class="card"><div class="card-label">Status</div><div class="card-value" id="paper-status">—</div></div>
-    <div class="card"><div class="card-label">Top 5 equity</div><div class="card-value" id="paper-top">—</div></div>
-    <div class="card"><div class="card-label">Long-short equity</div><div class="card-value" id="paper-ls">—</div></div>
-    <div class="card"><div class="card-label">SPY equity</div><div class="card-value" id="paper-spy">—</div></div>
-    <div class="card"><div class="card-label">Equal-weight sectors</div><div class="card-value" id="paper-ew">—</div></div>
+    <div class="card"><div class="card-label">Top 5</div><div class="card-value" id="paper-top">—</div><div class="card-note">since the first paper trade</div></div>
+    <div class="card"><div class="card-label">Top 5 vs equal weight</div><div class="card-value" id="paper-vs-ew">—</div><div class="card-note" id="paper-vs-ew-note"></div></div>
+    <div class="card"><div class="card-label">Top 5 vs SPY</div><div class="card-value" id="paper-vs-spy">—</div><div class="card-note" id="paper-vs-spy-note"></div></div>
+    <div class="card"><div class="card-label">Top 5 minus Bottom 5</div><div class="card-value" id="paper-ls">—</div><div class="card-note">long-short portfolio</div></div>
   </div>
+  <p class="caption" id="paper-status"></p>
   <p class="caption" id="paper-pending"></p>
   <figure class="chart-card">
-    <div class="chart-title">Equity since first paper trade</div>
-    <div class="chart-sub">Growth of 1.00. Top 5 and long-short are after 10 bps one-way costs; SPY and equal weight (all 11 sector ETFs) pay none. Top 5 against equal weight shows what the ranking adds. Table below lists every value.</div>
+    <div class="chart-title">Return since the first paper trade</div>
+    <div class="chart-sub">Top 5 against equal weight (all 11 sector ETFs) shows what the ranking adds. The two Top 5 portfolios are after 10 bps one-way costs; SPY and equal weight pay none. The table below lists what $1 became, day by day.</div>
     <div class="legend" id="paper-legend"></div>
     <div class="chart" id="paper-chart"></div>
   </figure>
@@ -381,19 +397,35 @@ function fmt(col,val){
   return escHtml(val);
 }
 
-// opts: {rank:true} shows each row's original position; {pickCol:i,onPick:fn,picked:value} makes rows selectable.
+// Puts what changed right after the score, so it is on screen without scrolling on a phone.
+function changesAfter(scoreCol,cols,rows){
+  var order=cols.map(function(c,i){return i;});
+  var moved=order.filter(function(i){return CHANGE_COLS[cols[i]];});
+  order=order.filter(function(i){return !CHANGE_COLS[cols[i]];});
+  order.splice.apply(order,[order.indexOf(cols.indexOf(scoreCol))+1,0].concat(moved));
+  function pick(row){return order.map(function(i){return row[i];});}
+  return {cols:pick(cols),rows:rows.map(pick)};
+}
+
+// opts: {rank:true} shows each row's original position; {key:column} keeps that column in view;
+//       {pickCol:i,onPick:fn,picked:fn} makes rows selectable, picked() naming the current one.
 function buildTable(tableEl,cols,rows,opts){
   opts=opts||{};
-  var sortCol=-1,sortAsc=false;
+  var sortCol=-1,sortAsc=false,keyCol=opts.key?cols.indexOf(opts.key):-1;
+  function cls(i){
+    var names=(i===keyCol?"key-col ":"")+(cols[i]==="Sector"?"name-col":"");
+    return names?' class="'+names.trim()+'"':"";
+  }
   var indexed=rows.map(function(r,i){return {r:r,n:i+1};});
   function render(data){
     var head="<thead><tr>"+(opts.rank?"<th>#</th>":"")+cols.map(function(c,i){
-      return '<th data-i="'+i+'" title="'+escHtml(c)+'">'+escHtml(LABELS[c]||c)+"</th>";
+      return "<th"+cls(i)+' data-i="'+i+'" title="'+escHtml(c)+'">'+escHtml(LABELS[c]||c)+"</th>";
     }).join("")+"</tr></thead>";
+    var picked=opts.onPick?opts.picked():null;
     var body="<tbody>"+data.map(function(item){
-      var pick=opts.onPick?' class="pick'+(item.r[opts.pickCol]===opts.picked?" picked":"")+'" data-pick="'+escHtml(item.r[opts.pickCol])+'"':"";
+      var pick=opts.onPick?' class="pick'+(item.r[opts.pickCol]===picked?" picked":"")+'" data-pick="'+escHtml(item.r[opts.pickCol])+'"':"";
       return "<tr"+pick+">"+(opts.rank?'<td class="rank">'+item.n+"</td>":"")+
-        item.r.map(function(v,i){return "<td>"+fmt(cols[i],v)+"</td>";}).join("")+"</tr>";
+        item.r.map(function(v,i){return "<td"+cls(i)+">"+fmt(cols[i],v)+"</td>";}).join("")+"</tr>";
     }).join("")+"</tbody>";
     tableEl.innerHTML=head+body;
     tableEl.querySelectorAll("th[data-i]").forEach(function(th){
@@ -427,7 +459,7 @@ function buildBars(el,rows,cols){
 }
 
 // ── line chart (inline SVG, no dependencies) ─────────────────────────────────
-// cfg: {dates:[iso], series:[{name,color,values,muted}], fmt:fn, tickFmt:fn, ref:{value,label},
+// cfg: {dates:[iso], series:[{name,color,values,muted}], fmt:fn, tickFmt:fn, ref:value,
 //       endLabel:bool, sortTip:bool, label:string}
 var SVGNS="http://www.w3.org/2000/svg";
 function svgEl(name,attrs,parent){
@@ -455,7 +487,7 @@ function lineChart(host,cfg){
   var pw=W-m.l-m.r, ph=H-m.t-m.b;
   var vals=[];
   cfg.series.forEach(function(s){ s.values.forEach(function(v){ if(v!==null&&v!==undefined) vals.push(v); }); });
-  if(cfg.ref) vals.push(cfg.ref.value);
+  if(cfg.ref!==undefined) vals.push(cfg.ref);
   var ticks=niceTicks(Math.min.apply(null,vals),Math.max.apply(null,vals),4);
   var y0=ticks[0], y1=ticks[ticks.length-1];
   function X(i){ return m.l+(n===1?pw/2:pw*i/(n-1)); }
@@ -474,10 +506,7 @@ function lineChart(host,cfg){
     if(X(t[0])>W-m.r-10) return;
     var tx=svgEl("text",{x:X(t[0]),y:H-8,"text-anchor":"middle"},svg); tx.textContent=t[1];
   });
-  if(cfg.ref){
-    svgEl("line",{x1:m.l,x2:W-m.r,y1:Y(cfg.ref.value),y2:Y(cfg.ref.value),stroke:"var(--muted)","stroke-width":1.5,"stroke-dasharray":"6 4"},svg);
-    var rt=svgEl("text",{x:m.l+6,y:Y(cfg.ref.value)-6},svg); rt.textContent=cfg.ref.label;
-  }
+  if(cfg.ref!==undefined) svgEl("line",{x1:m.l,x2:W-m.r,y1:Y(cfg.ref),y2:Y(cfg.ref),stroke:"var(--muted)","stroke-width":1.5,"stroke-dasharray":"6 4"},svg);
   function path(s){
     var d="",pen=false;
     s.values.forEach(function(v,i){
@@ -576,7 +605,7 @@ function renderTrend(){
     label:"Line chart of average GlobalScore by sector over time, "+trendSector+" highlighted"});
   var ranks=T.ranks[trendSector].slice(from), scores=T.scores[trendSector].slice(from);
   var rows=dates.map(function(d,i){ return [d,scores[i],ranks[i]]; }).reverse();
-  buildTable($("trend-table"),["Date","AvgGlobalScore","Sector rank"],rows,{});
+  buildTable($("trend-table"),["Date","AvgGlobalScore","Sector rank"],rows,{key:"Date"});
   $("trend-sector").value=trendSector;
   document.querySelectorAll("#sector-table tr.pick").forEach(function(tr){
     tr.classList.toggle("picked",tr.dataset.pick===trendSector);
@@ -597,10 +626,12 @@ function render(d){
   var changes=hasPrior?"Changes vs. prior stored date ("+d.prior+").":"No prior date for comparison yet.";
   $("sector-caption").textContent=changes+" Breadth = share of the sector's stocks scoring above 60.";
   $("global-caption").textContent=hasPrior?"Rank chg = places moved since "+d.prior+" (\u25b2 = up the table).":"";
-  buildTable($("sector-table"),d.sector_cols,d.sector_rows,
-    {rank:true,pickCol:d.sector_cols.indexOf("Sector"),onPick:pickSector,picked:trendSector});
+  var sectors=changesAfter("AvgGlobalScore",d.sector_cols,d.sector_rows);
+  buildTable($("sector-table"),sectors.cols,sectors.rows,
+    {rank:true,key:"Sector",pickCol:sectors.cols.indexOf("Sector"),onPick:pickSector,picked:function(){return trendSector;}});
   buildBars($("sector-bars"),d.sector_rows,d.sector_cols);
-  buildTable($("global-table"),d.global_cols,d.global_rows,{rank:true});
+  var stocks=changesAfter("GlobalScore",d.global_cols,d.global_rows);
+  buildTable($("global-table"),stocks.cols,stocks.rows,{rank:true,key:"Ticker"});
   var ds=$("drill-sector"),prev=ds.value;
   ds.innerHTML=Object.keys(d.drill).sort().map(function(s){return '<option value="'+escHtml(s)+'">'+escHtml(s)+"</option>";}).join("");
   if(prev&&d.drill[prev]) ds.value=prev;
@@ -609,30 +640,37 @@ function render(d){
 function renderDrill(){
   var s=$("drill-sector").value;
   if(!current||!current.drill[s]) return;
-  buildTable($("drill-table"),current.drill_cols,current.drill[s],{rank:true});
+  buildTable($("drill-table"),current.drill_cols,current.drill[s],{rank:true,key:"Ticker"});
 }
 
 // Older dates live in data/<date>.json and are fetched only when selected.
+// A date that fails to load puts the picker back, so it always names the date on screen.
 var loadToken=0;
+function setLoading(on){
+  document.querySelectorAll("#sector,#global,#drill").forEach(function(p){p.classList.toggle("loading",on);});
+}
 async function selectDate(dateStr){
-  var token=++loadToken;
+  var token=++loadToken, error=$("load-error");
   if(!DB.data[dateStr]){
-    var panels=document.querySelectorAll("#sector,#global,#drill");
-    panels.forEach(function(p){p.classList.add("loading");});
+    setLoading(true);
     try{
       var r=await fetch("data/"+dateStr+".json");
       if(!r.ok) throw new Error("HTTP "+r.status);
       DB.data[dateStr]=await r.json();
     }catch(e){
-      if(token===loadToken){
-        $("meta").textContent="Couldn\u2019t load "+dateStr+" ("+e.message+"). Older dates are fetched from the published site and aren\u2019t available when this file is opened directly.";
-        panels.forEach(function(p){p.classList.remove("loading");});
-      }
+      if(token!==loadToken) return;
+      setLoading(false);
+      dateSelect.value=current.date;
+      error.textContent="\u26a0 Couldn\u2019t load "+dateStr+" ("+e.message+"). Still showing "+current.date+". "+
+        (location.protocol==="file:"?"Older dates need the published site; this copy only holds the latest one.":"Check your connection, then pick the date again.");
+      error.classList.add("show");
       return;
     }
-    panels.forEach(function(p){p.classList.remove("loading");});
+    if(token!==loadToken) return;
   }
-  if(token===loadToken) render(DB.data[dateStr]);
+  setLoading(false);
+  error.classList.remove("show");
+  render(DB.data[dateStr]);
 }
 
 // ── paper portfolio ──────────────────────────────────────────────────────────
@@ -641,30 +679,52 @@ function renderPaper(){
   $("paper-warning").textContent=p.disclaimer||"Paper research only.";
   $("paper-rebuild").classList.toggle("show",!!p.needs_rebuild);
   $("paper-rules").textContent=p.rules||"";
-  $("paper-status").textContent=p.status||"Not initialized";
-  function equity(v){return v===null||v===undefined?"\u2014":Number(v).toFixed(3)+"x";}
-  var latest=p.latest||{};
-  $("paper-top").textContent=equity(latest.top5_equity);
-  $("paper-ls").textContent=equity(latest.long_short_equity);
-  $("paper-spy").textContent=equity(latest.spy_equity);
-  $("paper-ew").textContent=equity(latest.equal_weight_equity);
+  function known(v){return v!==null&&v!==undefined;}
+  function signed(v,unit){ // v is already in percent; no "-0.0"
+    var t=Math.abs(v).toFixed(1);
+    return (t==="0.0"?"":v>0?"+":"\u2212")+t+unit;
+  }
+  function pct(v){return known(v)?signed(v,"%"):"\u2014";}
+  function gain(v){return known(v)?(v-1)*100:null;}
+  var latest=p.latest||{}, top=gain(latest.top5_equity);
+  $("paper-top").textContent=pct(top);
+  $("paper-ls").textContent=pct(gain(latest.long_short_equity));
+  function compare(id,name,equity){
+    var other=gain(equity), value=$(id), note=$(id+"-note");
+    value.className="card-value";
+    if(top===null||other===null){
+      value.textContent="\u2014";
+      note.textContent=top===null?"":name+" is filled in by the next daily run";
+      return;
+    }
+    var gap=top-other, text=signed(gap," pts"), level=text==="0.0 pts";
+    value.textContent=text;
+    if(!level) value.classList.add(gap>0?"up":"down");
+    note.textContent=(level?"Level with ":gap>0?"Ahead of ":"Behind ")+name+" at "+pct(other);
+  }
+  compare("paper-vs-ew","equal weight",latest.equal_weight_equity);
+  compare("paper-vs-spy","SPY",latest.spy_equity);
+  var trades=p.rebalances||[];
+  $("paper-status").textContent=(p.status||"Not initialized")+
+    (trades.length?" since "+trades[0]+" \u00b7 last rebalanced "+trades[trades.length-1]:"")+
+    (latest.date?" \u00b7 prices through "+latest.date:"");
   var pending=p.pending;
   $("paper-pending").textContent=pending
     ? "Pending next-close signal from "+pending.signal_date+" \u2014 Top: "+pending.top.join(", ")+" | Bottom: "+pending.bottom.join(", ")
     : "No pending rebalance signal."+(latest.top&&latest.top.length?" Holding Top: "+latest.top.join(", ")+" | Bottom: "+latest.bottom.join(", "):"");
   var eq=p.equity||{dates:[]};
   var series=[
-    {name:"Top 5",color:"var(--series-1)",values:eq.top5||[]},
-    {name:"Long-short",color:"var(--series-2)",values:eq.long_short||[]},
-    {name:"SPY",color:"var(--series-3)",values:eq.spy||[]},
-    {name:"Equal-weight sectors",color:"var(--series-4)",values:eq.equal_weight||[]}
+    {name:"Top 5",color:"var(--series-1)",values:(eq.top5||[]).map(gain)},
+    {name:"Equal-weight sectors",color:"var(--series-4)",values:(eq.equal_weight||[]).map(gain)},
+    {name:"SPY",color:"var(--series-3)",values:(eq.spy||[]).map(gain)},
+    {name:"Top 5 minus Bottom 5",color:"var(--series-2)",values:(eq.long_short||[]).map(gain)}
   ];
   var legend=$("paper-legend"); legend.textContent="";
-  series.forEach(function(s){ legendItem(legend,s.color,s.name,s.values.length?equity(s.values[s.values.length-1]):undefined); });
-  lineChart($("paper-chart"),{dates:eq.dates,series:series,ref:{value:1,label:"Start 1.00x"},
-    fmt:function(v){return Number(v).toFixed(2)+"x";},
-    label:"Line chart of paper portfolio equity: Top 5, long-short, SPY and equal-weight sectors"});
-  buildTable($("paper-table"),p.ledger_cols||[],p.ledger_rows||[],{});
+  series.forEach(function(s){ legendItem(legend,s.color,s.name,s.values.length?pct(s.values[s.values.length-1]):undefined); });
+  lineChart($("paper-chart"),{dates:eq.dates,series:series,ref:0,fmt:pct,
+    tickFmt:function(v){return pct(v).replace(".0","");},
+    label:"Line chart of paper portfolio returns since the first paper trade: Top 5, equal-weight sectors, SPY, and Top 5 minus Bottom 5"});
+  buildTable($("paper-table"),p.ledger_cols||[],p.ledger_rows||[],{key:"Date"});
 }
 
 function renderStaleBanner(){
