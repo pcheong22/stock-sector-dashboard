@@ -4,8 +4,9 @@ This module deliberately has no broker integration. It records hypothetical
 signals, next-close executions, costs, and daily marked-to-market equity for:
 
 * an equal-weight Top-5 sector ETF portfolio;
-* a fixed-notional Top-5 minus Bottom-5 portfolio; and
-* a buy-and-hold SPY comparator.
+* a fixed-notional Top-5 minus Bottom-5 portfolio;
+* a buy-and-hold SPY comparator; and
+* an equal-weight comparator holding every sector ETF.
 
 The rules are frozen at a 10-trading-day signal cadence and 10 bps one-way
 costs. State is append-only CSV plus a small JSON checkpoint in ``data/``.
@@ -21,6 +22,10 @@ Accounting notes
   version-1 checkpoint is migrated that way automatically.)
 * The 10-day cadence counts real trading days from the benchmark's calendar,
   so a missed run cannot stretch a holding period.
+* The equal-weight comparator averages the daily returns of all the sector
+  ETFs, exactly as the Top-5 line averages its five. Holding sectors equally
+  already differs a lot from SPY, so Top 5 against this line shows what the
+  ranking adds. Like SPY it starts at the first execution and pays no costs.
 """
 
 from __future__ import annotations
@@ -64,7 +69,11 @@ LEDGER_COLUMNS = [
     "Date", "Top5Equity", "LongShortEquity", "SPYEquity",
     "Top5DailyReturn", "LongShortDailyReturn", "SPYDailyReturn",
     "TopSectors", "BottomSectors", "PendingSignalDate", "Event",
+    "EqualWeightEquity", "EqualWeightDailyReturn",
 ]
+# Added in December 2026. Ledgers written before then lack them; they read as
+# blank until fill_equal_weight() computes them.
+ADDED_LEDGER_COLUMNS = {"EqualWeightEquity", "EqualWeightDailyReturn"}
 
 
 def _paths(data_dir: Path) -> dict[str, Path]:
@@ -89,6 +98,7 @@ def _default_state() -> dict:
         "top5_equity": 1.0,
         "long_short_equity": 1.0,
         "spy_equity": 1.0,
+        "equal_weight_equity": 1.0,
     }
 
 
@@ -101,6 +111,7 @@ def _load_state(path: Path) -> dict:
             f"Unsupported paper-trading state version {state.get('version')}; "
             f"expected {STATE_VERSION}."
         )
+    state.setdefault("equal_weight_equity", None)  # None = not computed yet
     return state
 
 
@@ -130,6 +141,8 @@ def _read_csv(path: Path, columns: list[str]) -> pd.DataFrame:
     if not path.exists():
         return pd.DataFrame(columns=columns)
     frame = pd.read_csv(path, dtype=str, keep_default_na=False)
+    for column in ADDED_LEDGER_COLUMNS.intersection(columns).difference(frame.columns):
+        frame[column] = ""
     missing = [column for column in columns if column not in frame.columns]
     if missing:
         raise ValueError(f"{path.name} is missing columns: {missing}")
@@ -235,6 +248,14 @@ def _closes_on(table: pd.DataFrame | None, date: str | None) -> dict[str, float]
     return {ticker: float(value) for ticker, value in row.items()}
 
 
+def _complete_days(table: pd.DataFrame | None) -> pd.DatetimeIndex:
+    """Dates on which the benchmark and every sector ETF have a close."""
+    symbols = [MARKET_BENCHMARK, *SECTOR_ETFS.values()]
+    if table is None or not set(symbols) <= set(table.columns):
+        return pd.DatetimeIndex([])
+    return table.index[table[symbols].notna().all(axis=1)]
+
+
 def _trading_days_between(table: pd.DataFrame | None, previous: str, current: str,
                           known_dates: Iterable = ()) -> int:
     """Trading days in (previous, current]; 1 when it cannot be known.
@@ -281,8 +302,10 @@ def _turnover(previous: list[str], current: list[str]) -> float:
     return 1 - overlap / TOP_N
 
 
-def _ledger_row(state: dict, run_date: str, returns: tuple[float, float, float], events: list[str]) -> dict:
-    top_daily, long_short_daily, spy_daily = returns
+def _ledger_row(state: dict, run_date: str, returns: tuple[float, float, float, float],
+                events: list[str]) -> dict:
+    top_daily, long_short_daily, spy_daily, equal_weight_daily = returns
+    has_equal_weight = state["equal_weight_equity"] is not None
     return {
         "Date": run_date,
         "Top5Equity": state["top5_equity"],
@@ -295,6 +318,8 @@ def _ledger_row(state: dict, run_date: str, returns: tuple[float, float, float],
         "BottomSectors": " | ".join(state["active_bottom"]),
         "PendingSignalDate": state["pending_signal"]["signal_date"] if state["pending_signal"] else "",
         "Event": "; ".join(events) if events else "No change",
+        "EqualWeightEquity": state["equal_weight_equity"] if has_equal_weight else "",
+        "EqualWeightDailyReturn": equal_weight_daily if has_equal_weight else "",
     }
 
 
@@ -308,7 +333,7 @@ def _advance(state: dict, run_date: str, table: pd.DataFrame | None, new_signal,
     previous = state["last_processed_date"]
     closes = _closes_on(table, run_date)
     events: list[str] = []
-    top_daily = long_short_daily = spy_daily = 0.0
+    top_daily = long_short_daily = spy_daily = equal_weight_daily = 0.0
     order = None
     executed_signal = None
 
@@ -334,6 +359,9 @@ def _advance(state: dict, run_date: str, table: pd.DataFrame | None, new_signal,
         state["top5_equity"] *= 1 + top_daily
         state["long_short_equity"] *= 1 + long_short_daily
         state["spy_equity"] *= 1 + spy_daily
+        if state["equal_weight_equity"] is not None:
+            equal_weight_daily = _mean_return(list(SECTOR_ETFS), reference, closes)
+            state["equal_weight_equity"] *= 1 + equal_weight_daily
         events.append("Marked to market")
     if elapsed > 1:
         events.append(f"Covers {elapsed} trading days")
@@ -385,7 +413,7 @@ def _advance(state: dict, run_date: str, table: pd.DataFrame | None, new_signal,
         state["last_prices"] = {symbol: closes[symbol] for symbol in sorted(closes)}
     state["last_processed_date"] = run_date
     return {
-        "ledger": _ledger_row(state, run_date, (top_daily, long_short_daily, spy_daily), events),
+        "ledger": _ledger_row(state, run_date, (top_daily, long_short_daily, spy_daily, equal_weight_daily), events),
         "order": order,
         "executed_signal": executed_signal,
         "created_signal": created,
@@ -465,7 +493,7 @@ def update(
 
 
 def unrecorded_dates(price_history: pd.DataFrame, data_dir: Path) -> list[str]:
-    """Trading dates inside the ledger's span that have prices but no ledger row.
+    """Trading dates inside the ledger's span with complete prices but no ledger row.
 
     Non-empty when the price source has started serving a day it previously
     left out; a rebuild then gives that day its own row.
@@ -474,11 +502,58 @@ def unrecorded_dates(price_history: pd.DataFrame, data_dir: Path) -> list[str]:
     if not paths["ledger"].exists():
         return []
     recorded = set(_read_csv(paths["ledger"], LEDGER_COLUMNS)["Date"])
-    table = _close_table(price_history)
-    if not recorded or table is None or MARKET_BENCHMARK not in table.columns:
+    if not recorded:
         return []
-    calendar = [_date_string(d) for d in table.index[table[MARKET_BENCHMARK].notna()]]
+    calendar = [_date_string(d) for d in _complete_days(_close_table(price_history))]
     return [d for d in calendar if min(recorded) < d < max(recorded) and d not in recorded]
+
+
+def fill_equal_weight(price_history: pd.DataFrame, data_dir: Path) -> bool:
+    """Add the equal-weight comparator to a ledger that predates it.
+
+    Only the two equal-weight columns and that checkpoint value are written;
+    every recorded figure stays as it is. Returns True when the comparator was
+    filled in, False when there was nothing to do or the prices do not cover
+    the first execution and the newest ledger row (a later run tries again).
+    """
+    paths = _paths(Path(data_dir))
+    state = _load_state(paths["state"])
+    if (state["equal_weight_equity"] is not None or state["version"] != STATE_VERSION
+            or not paths["ledger"].exists()):
+        return False
+    ledger = _read_csv(paths["ledger"], LEDGER_COLUMNS)
+    executions = _read_csv(paths["orders"], ORDER_COLUMNS)["ExecutionDate"]
+    start = executions.min() if len(executions) else None
+    table = _close_table(price_history)
+    priced = {_date_string(d) for d in _complete_days(table)}
+    if start is not None and not {start, ledger["Date"].iloc[-1]} <= priced:
+        log.warning("Cannot add the equal-weight comparator yet: prices do not cover %s to %s.",
+                    start, ledger["Date"].iloc[-1])
+        return False
+
+    equity, previous = 1.0, None
+    equities, returns = [], []
+    for date in ledger["Date"]:
+        daily = 0.0
+        if start is not None and date >= start:
+            if date not in priced:  # the next priced row covers this day too
+                equities.append("")
+                returns.append("")
+                continue
+            closes = _closes_on(table, date)
+            if previous is not None:
+                daily = _mean_return(list(SECTOR_ETFS), previous, closes)
+                equity *= 1 + daily
+            previous = closes
+        equities.append(equity)
+        returns.append(daily)
+    ledger["EqualWeightEquity"] = equities
+    ledger["EqualWeightDailyReturn"] = returns
+    state["equal_weight_equity"] = equity
+    _write_csv(paths["ledger"], ledger, LEDGER_COLUMNS)
+    _atomic_write_json(paths["state"], state)
+    log.info("Added the equal-weight comparator to %d ledger rows: %.4f.", len(ledger), equity)
+    return True
 
 
 def rebuild(price_history: pd.DataFrame, data_dir: Path, through: str | None = None,
@@ -487,8 +562,8 @@ def rebuild(price_history: pd.DataFrame, data_dir: Path, through: str | None = N
 
     The signals file is the fixed input: which sectors were chosen on which
     date is kept exactly as it was recorded at the time. Only the accounting
-    (daily returns, costs, equity) is recomputed, for every benchmark trading
-    day from the first signal through `through` (default: the checkpoint's
+    (daily returns, costs, equity) is recomputed, for every completely priced
+    trading day from the first signal through `through` (default: the checkpoint's
     last processed date). Rewrites the ledger, orders and checkpoint, and
     refreshes each signal's status.
     """
@@ -515,8 +590,10 @@ def rebuild(price_history: pd.DataFrame, data_dir: Path, through: str | None = N
     table = _close_table(price_history)
     if table is None or MARKET_BENCHMARK not in table.columns:
         raise ValueError("Cannot rebuild the paper ledger without benchmark prices.")
-    calendar = [_date_string(d) for d in table.index[table[MARKET_BENCHMARK].notna()]]
-    if through is None:
+    # A day some sector ETF has no close for cannot be marked; like a day the
+    # source leaves out entirely, it is folded into the next one.
+    calendar = [_date_string(d) for d in _complete_days(table)]
+    if through is None and calendar:
         through = calendar[-1]
     if not calendar or through > calendar[-1]:
         raise ValueError(
@@ -549,9 +626,10 @@ def rebuild(price_history: pd.DataFrame, data_dir: Path, through: str | None = N
     _atomic_write_json(paths["state"], state)
     log.info(
         "Rebuilt paper ledger: %d trading days, %d rebalances, %s to %s; "
-        "Top 5 %.4f, long-short %.4f, SPY %.4f.",
+        "Top 5 %.4f, long-short %.4f, SPY %.4f, equal weight %.4f.",
         len(ledger_rows), len(order_rows), dates[0], dates[-1],
         state["top5_equity"], state["long_short_equity"], state["spy_equity"],
+        state["equal_weight_equity"],
     )
     return state
 
@@ -567,7 +645,7 @@ def dashboard_payload(data_dir: Path) -> dict:
             "rules": f"Top/Bottom {TOP_N}; {HORIZON_TRADING_DAYS}-day signals; next-close entry; {COST_BPS} bps one-way.",
             "pending": None,
             "latest": None,
-            "equity": {"dates": [], "top5": [], "long_short": [], "spy": []},
+            "equity": {"dates": [], "top5": [], "long_short": [], "spy": [], "equal_weight": []},
             "rebalances": [],
             "needs_rebuild": False,
             "ledger_cols": [],
@@ -575,6 +653,7 @@ def dashboard_payload(data_dir: Path) -> dict:
         }
     state = _load_state(paths["state"])
     ledger = _read_csv(paths["ledger"], LEDGER_COLUMNS)
+    equal_weight = [float(v) if v != "" else None for v in ledger["EqualWeightEquity"]]
     rows = []
     for row in ledger.iloc[::-1].itertuples(index=False):
         rows.append([
@@ -582,6 +661,7 @@ def dashboard_payload(data_dir: Path) -> dict:
             float(row.Top5Equity),
             float(row.LongShortEquity),
             float(row.SPYEquity),
+            float(row.EqualWeightEquity) if row.EqualWeightEquity != "" else None,
             row.Event,
         ])
     pending = state["pending_signal"]
@@ -592,6 +672,7 @@ def dashboard_payload(data_dir: Path) -> dict:
             "top5": ledger["Top5Equity"].astype(float).tolist(),
             "long_short": ledger["LongShortEquity"].astype(float).tolist(),
             "spy": ledger["SPYEquity"].astype(float).tolist(),
+            "equal_weight": equal_weight,
         },
         "rebalances": orders["ExecutionDate"].tolist(),
         "needs_rebuild": state["version"] in MIGRATABLE_STATE_VERSIONS,
@@ -608,9 +689,11 @@ def dashboard_payload(data_dir: Path) -> dict:
             "top5_equity": state["top5_equity"],
             "long_short_equity": state["long_short_equity"],
             "spy_equity": state["spy_equity"],
+            "equal_weight_equity": state["equal_weight_equity"],
             "top": state["active_top"],
             "bottom": state["active_bottom"],
         },
-        "ledger_cols": ["Date", "Top 5 Equity", "Long-Short Equity", "SPY Equity", "Event"],
+        "ledger_cols": ["Date", "Top 5 Equity", "Long-Short Equity", "SPY Equity",
+                        "Equal-Weight Equity", "Event"],
         "ledger_rows": rows,
     }

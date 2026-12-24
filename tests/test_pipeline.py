@@ -224,6 +224,53 @@ class DailyRunTests(unittest.TestCase):
                 run_daily.run()
         self.assertEqual(storage.stored_dates(), [self.days[-2]])
 
+    def test_an_incomplete_missed_day_never_blocks_newer_days(self):
+        gap = self.days[-3]
+        name = gap.strftime("%Y-%m-%d")
+        holes = {"sector ETF": ["XLE"], "many tickers": all_tickers()[:8]}
+        for label, symbols in holes.items():
+            with self.subTest(missing=label), tempfile.TemporaryDirectory() as temp:
+                data_dir = Path(temp)
+                full = self.prices
+                try:
+                    with mock.patch.multiple(storage, DATA_DIR=data_dir, PARQUET_DIR=data_dir / "history_parquet",
+                                             CSV_MIRROR=data_dir / "history.csv"):
+                        self.run_through(self.days[-5])
+                        self.run_through(self.days[-4])  # opens the paper position; the gap day's run is missed
+                        self.prices = full[~(full["Ticker"].isin(symbols) & (full["Date"] == gap))]
+                        self.run_through(self.days[-2])
+                        self.assertEqual(storage.stored_dates(), [self.days[-5], self.days[-4], self.days[-2]])
+                        ledger = pd.read_csv(data_dir / paper_trading.LEDGER_FILE)
+                        self.assertNotIn(name, ledger["Date"].tolist())
+                        self.assertIn("Covers 2 trading days", ledger["Event"].iloc[-1])
+
+                        self.prices = full  # the source completes the day
+                        self.run_through(self.days[-1])
+                        self.assertEqual(storage.stored_dates(), self.days[-5:])
+                        healed = pd.read_csv(data_dir / paper_trading.LEDGER_FILE)
+                        self.assertEqual(healed["Date"].tolist(), [d.strftime("%Y-%m-%d") for d in self.days[-5:]])
+                        self.assertFalse(healed["Event"].str.contains("Covers").any())
+                finally:
+                    self.prices = full
+
+    def test_a_ledger_without_the_equal_weight_comparator_gets_it_on_the_next_run(self):
+        for day in self.days[-4:-1]:
+            self.run_through(day)
+        state_path = self.data_dir / paper_trading.STATE_FILE
+        state = json.loads(state_path.read_text())
+        del state["equal_weight_equity"]
+        state_path.write_text(json.dumps(state))
+        ledger_path = self.data_dir / paper_trading.LEDGER_FILE
+        pd.read_csv(ledger_path).drop(columns=["EqualWeightEquity", "EqualWeightDailyReturn"]).to_csv(
+            ledger_path, index=False)
+        self.run_through(self.days[-1])
+        ledger = pd.read_csv(ledger_path)
+        self.assertTrue(ledger["EqualWeightEquity"].notna().all())
+        etfs = self.prices[self.prices["Ticker"].isin(SECTOR_ETFS.values())].pivot(
+            index="Date", columns="Ticker", values="Close")
+        expected = (1 + etfs.pct_change().mean(axis=1).loc[self.days[-2:]]).prod()
+        self.assertAlmostEqual(ledger["EqualWeightEquity"].iloc[-1], expected, places=12)
+
     def test_as_of_rebuilds_one_past_date_without_touching_the_ledger(self):
         self.run_through(self.days[-3])
         self.run_through(self.days[-1], as_of=self.days[-4].strftime("%Y-%m-%d"))

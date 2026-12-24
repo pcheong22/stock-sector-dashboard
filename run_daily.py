@@ -13,7 +13,9 @@ It is safe to run more than once a day and after a missed day:
 * a date that is already stored is left alone (unless --overwrite);
 * any trading date the store is missing is filled in on the next run, as
   long as the fetched history reaches far enough back to compute its
-  12-month features (about two months with the default lookback).
+  12-month features (about two months with the default lookback);
+* a missed date whose prices are still incomplete is skipped with a warning
+  and tried again on the next run -- it never holds up newer days.
 
 Usage:
     python run_daily.py
@@ -71,6 +73,15 @@ def _score(prices: pd.DataFrame, day: pd.Timestamp, model: MomentumModel) -> pd.
     return model.score(feats)
 
 
+def _incomplete_reason(prices: pd.DataFrame, day: pd.Timestamp) -> str | None:
+    """Why `day` cannot be scored from `prices`, or None when it can."""
+    try:
+        data_fetch.check_price_history(prices, as_of=day)
+    except data_fetch.DataQualityError as exc:
+        return str(exc)
+    return None
+
+
 def run(overwrite: bool = False, as_of: str | None = None, backfill_missing: bool = False,
         rebuild_paper_ledger: bool = False) -> None:
     period = data_fetch.BACKFILL_PERIOD if backfill_missing else data_fetch.LOOKBACK_PERIOD
@@ -92,10 +103,16 @@ def run(overwrite: bool = False, as_of: str | None = None, backfill_missing: boo
     model = MomentumModel()
     today = pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%d")
     scored_by_day: dict[pd.Timestamp, pd.DataFrame] = {}
+    skipped: set[pd.Timestamp] = set()
     for day in sorted(targets):
         is_backfill = day < latest or bool(as_of and stored and day < stored[-1])
-        if is_backfill:
-            data_fetch.check_price_history(prices, as_of=day)
+        # `latest` itself was validated in step 2 and stops the run when it fails.
+        reason = _incomplete_reason(prices, day) if day < latest else None
+        if reason:
+            skipped.add(day)
+            _annotate("warning", f"Missed trading date {day.date()} is still incomplete and was skipped; "
+                                 f"later runs try it again. {reason}")
+            continue
         scored = _score(prices, day, model)
         if is_backfill:
             scored["CorporateActionNote"] = BACKFILL_NOTE.format(today=today)
@@ -110,10 +127,10 @@ def run(overwrite: bool = False, as_of: str | None = None, backfill_missing: boo
             if is_backfill:
                 _annotate("notice", f"Backfilled missing trading date {day.date()}.")
         scored_by_day[day] = scored
-    if not targets:
+    if not scored_by_day:
         log.info("Step 4/5: nothing new to store; %s is already the latest stored date.", latest.date())
     else:
-        log.info("Step 4/5: stored through %s.", max(targets).date())
+        log.info("Step 4/5: stored through %s.", max(scored_by_day).date())
 
     log.info("Step 5/5: updating the paper-only portfolio ledger...")
     latest_label = latest.strftime("%Y-%m-%d")
@@ -144,13 +161,18 @@ def run(overwrite: bool = False, as_of: str | None = None, backfill_missing: boo
             if rebuild_paper_ledger or migrate:
                 raise
             _annotate("warning", f"Could not rebuild the paper ledger for {recovered}: {exc}")
+    if checkpoint and checkpoint <= latest_label and not as_of:
+        paper_trading.fill_equal_weight(prices, storage.DATA_DIR)
     # Walk the ledger through every trading date it has not seen, in order --
-    # independent of what was stored above, so it can never skip a day.
+    # independent of what was stored above. A day with incomplete prices is
+    # folded into the next row, and gets its own once the prices are complete.
     if checkpoint is None:
         pending = [latest]
     else:
         pending = [d for d in calendar if d.strftime("%Y-%m-%d") > checkpoint]
     for day in pending:
+        if day in skipped or (day < latest and day not in scored_by_day and _incomplete_reason(prices, day)):
+            continue
         scored = scored_by_day.get(day)
         if scored is None:
             scored = _score(prices, day, model)
@@ -164,7 +186,8 @@ def run(overwrite: bool = False, as_of: str | None = None, backfill_missing: boo
         MARKET_BENCHMARK,
         state["spy_equity"],
     )
-    gaps = [d for d in calendar if stored and stored[0] < d and d not in set(storage.stored_dates())]
+    gaps = [d for d in calendar if stored and stored[0] < d and d not in skipped
+            and d not in set(storage.stored_dates())]
     if gaps:
         _annotate("warning", f"{len(gaps)} trading date(s) are still missing from the store "
                              f"(first {gaps[0].date()}); run with --backfill-missing to fill them.")
