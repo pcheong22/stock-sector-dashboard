@@ -154,8 +154,9 @@ several points without any ranking skill. The equal-weight line averages the
 daily returns of all 11 sector ETFs the same way the Top 5 line averages its
 five, so the gap between them is what the ranking (less its costs) adds. Like
 SPY it pays no costs. It was added in December 2026: the first daily run
-afterwards fills in its whole history from the same prices and leaves every
-previously recorded figure unchanged.
+afterwards fills in its whole history. Adding it does not change any recorded
+figure; only a ledger rebuild, such as the one that follows when Yahoo restores
+a dropped day, recomputes the others.
 
 Each day's return is measured from the previous processed close to the run
 date's close, both taken from the same price fetch, so dividends are counted
