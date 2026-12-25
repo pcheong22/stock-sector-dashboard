@@ -7,6 +7,9 @@ day, and publishes a static dashboard with GitHub Pages.
 
 - **Dashboard:** `docs/index.html`, served by GitHub Pages
   (`https://<user>.github.io/stock-sector-dashboard/`).
+- **Leading stocks:** `docs/leaders.html`, linked from the top of the dashboard.
+  The private `leadership-scanner` repo builds it and pushes it here after each
+  scan, so nothing in this repo generates it and edits made here are overwritten.
 - **Data:** `data/` — the historical store is the project's most valuable
   long-term asset, so nothing in normal operation overwrites or deletes it.
 
