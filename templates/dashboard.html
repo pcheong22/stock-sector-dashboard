@@ -18,6 +18,8 @@ body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,
 h1{font-size:1.4rem;margin-bottom:16px;color:var(--accent)}
 h2{font-size:1rem;margin-bottom:8px}
 a{color:var(--accent)}
+.site{display:flex;gap:18px;margin-bottom:14px;font-size:.9rem;flex-wrap:wrap}
+.site [aria-current]{font-weight:600}
 .controls{display:flex;gap:12px;align-items:center;margin-bottom:20px;flex-wrap:wrap}
 .controls label,.ctl-label{color:var(--muted);font-size:.9rem}
 select{background:var(--surface);color:var(--text);border:1px solid var(--border);padding:6px 10px;border-radius:6px;font-size:.9rem;cursor:pointer}
@@ -113,6 +115,7 @@ summary{cursor:pointer;color:var(--muted);font-size:.85rem;margin-bottom:10px}
 }
 @media (max-width:640px),(pointer:coarse){
   .tab,select,th button,.seg button,.btn,.radio-group label,input[type=password],input[type=date]{min-height:44px}
+  .site a,.site span{padding:14px 0}
   .seg button{min-width:44px}
   .radio-group label{min-width:64px}
   summary{padding:14px 0;margin-bottom:0}
@@ -120,6 +123,7 @@ summary{cursor:pointer;color:var(--muted);font-size:.85rem;margin-bottom:10px}
 </style>
 </head>
 <body>
+<nav class="site" aria-label="Pages"><span aria-current="page">Sector and stock rankings</span><a href="leaders.html">Leading stocks</a></nav>
 <h1>&#128202; Daily Stock &amp; Sector Rankings</h1>
 <div class="banner" id="stale-banner" role="status"></div>
 <div class="controls">

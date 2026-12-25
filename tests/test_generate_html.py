@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -153,6 +154,16 @@ class RepositoryHistoryIntegrityTests(unittest.TestCase):
             rtol=1e-12,
             atol=1e-12,
         )
+
+
+class PageLinkTests(unittest.TestCase):
+    def test_pages_the_dashboard_links_to_exist(self):
+        root = Path(__file__).resolve().parents[1]
+        template = (root / "templates" / "dashboard.html").read_text(encoding="utf-8")
+        links = re.findall(r'href="([^":#]+\.html)"', template)
+        self.assertIn("leaders.html", links)
+        for link in links:
+            self.assertTrue((root / "docs" / link).exists(), link)
 
 
 class SiteDataRegressionTests(unittest.TestCase):
